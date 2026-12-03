@@ -7,19 +7,19 @@ Terminalowy roguelike (Rust + ratatui + crossterm, setting: mroczne fantasy / lo
 > Nie usuwaj ukończonych pozycji — roadmapa jest też historią projektu.
 > Zaktualizuj też pole **Aktualny etap**.
 
-**Aktualny etap:** M0 — Setup projektu
+**Aktualny etap:** M1 — Layout UI (Preset A)
 
 ---
 
-## M0 — Setup projektu
+## M0 — Setup projektu (2026-12-03)
 Cel: działający szkielet repo, z którego można bezpiecznie renderować TUI.
 
-- [ ] Inicjalizacja projektu Cargo + `.gitignore`
-- [ ] Zależności: `ratatui`, `crossterm`, `serde`, `serde_json`, `rand`, `rand_chacha`, `noise`, `pathfinding`, `anyhow`, `thiserror`, `clap`
-- [ ] Panic-safe terminal (panic hook + RAII guard przywracający raw mode)
-- [ ] `clap`: `--seed <u64>`, `--debug`
-- [ ] Struktura modułów: `sim/`, `ui/`, `content/`, `meta/`, `save.rs`
-- [ ] `cargo fmt` + `cargo clippy -D warnings` w CI (GitHub Actions)
+- [x] Inicjalizacja projektu Cargo + `.gitignore`
+- [x] Zależności: `ratatui`, `crossterm`, `serde`, `serde_json`, `rand`, `rand_chacha`, `noise`, `pathfinding`, `anyhow`, `thiserror`, `clap`
+- [x] Panic-safe terminal (panic hook + RAII guard przywracający raw mode)
+- [x] `clap`: `--seed <u64>`, `--debug`
+- [x] Struktura modułów: `sim/`, `ui/`, `content/`, `meta/`, `save.rs`
+- [x] `cargo fmt` + `cargo clippy -D warnings` w CI (GitHub Actions)
 
 **Kryterium akceptacji:** `cargo run` uruchamia i czysto zamyka aplikację, wyjście i panic nie psują terminala.
 
@@ -105,4 +105,6 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 
 | Data | Etap | Opis |
 |---|---|---|
-| 2026-12-03 | M0 | Utworzenie roadmapy i pliku `agents.md`, inicjalizacja repozytorium. |
+| 2026-12-03 | M0 | Utworzenie roadmapy i pliku `AGENTS.md`, inicjalizacja repozytorium. |
+| 2026-12-03 | M0 | Szkielet Cargo (edition 2024), zależności, panic-safe terminal, `clap`, moduły, placeholder UI, CI; `crossterm` przez re-eksport `ratatui::crossterm`. |
+| 2026-12-03 | M0 | Poprawki po przeglądzie: spójność nazwy AGENTS.md w dokumentacji, CI przypięte do Rust 1.88.0. |

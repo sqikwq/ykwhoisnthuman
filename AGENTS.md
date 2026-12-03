@@ -12,7 +12,7 @@ Po **każdym** update — nowej funkcji, poprawce, refaktorze, zmianie konfigura
    - dopisz wpis w tabeli `Changelog` (data, etap, krótki opis),
    - nie usuwaj ukończonych pozycji.
 
-2. **`agents.md`** (ten plik)
+2. **`AGENTS.md`** (ten plik)
    - zaktualizuj go, gdy zmieniają się: komendy, struktura katalogów, konwencje,
      stack, sposób uruchamiania/testowania lub proces pracy,
    - nie duplikuj informacji z `roadmap.md` — tu trzymamy zasady, tam plan.
@@ -57,9 +57,16 @@ src/save.rs        // zapis/odczyt, migracje
 cargo run                     # uruchomienie
 cargo run -- --seed 123       # deterministyczna próba
 cargo run -- --debug          # overlay debug (F1)
+cargo build                   # kompilacja
 cargo test                    # testy
 cargo fmt && cargo clippy --all-targets -- -D warnings
 ```
+
+- Wersja Rusta jest przypięta przez `rust-toolchain.toml` do **1.88.0**
+  (komponenty `rustfmt` i `clippy`).
+- CI: `.github/workflows/ci.yml` uruchamia `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, `cargo build` i `cargo test`
+  przy push/PR do `main`.
 
 ## Konwencje
 
