@@ -22,7 +22,7 @@ Zmiana kodu bez aktualizacji obu plików = nieukończone zadanie.
 ## Projekt w skrócie
 
 - **Gra:** terminalowy roguelike, mroczne fantasy / loch.
-- **Stack:** Rust (edition 2021+) + `ratatui` + `crossterm`.
+- **Stack:** Rust (edition 2024) + `ratatui` + `crossterm`.
 - **Zasada nadrzędna:** logika w `src/sim/` nie może zależeć od UI. Symulacja jest
   deterministyczna (seed) i testowalna headless.
 - **Dane gry** (potwory, itemy, skille, vaulty) trzymamy w `src/content/` (TOML),
@@ -39,6 +39,32 @@ Zmiana kodu bez aktualizacji obu plików = nieukończone zadanie.
 
 Sidebar: zakładki **Skille** / **Postęp od ostatniej próby** / **Statusy**.
 HUD: paski HP/MP/XP, ekwipunek, 3 linie logu.
+
+## Architektura symulacji (sim)
+
+- `src/sim/` nie importuje `ratatui` ani `crossterm`. Każda zmiana stanu jest
+  deterministyczna i testowalna headless.
+- `Point` (`sim/point.rs`) — współrzędne kratowe (`i32`), `Display` w formacie `x,y`.
+- `Map` (`sim/map.rs`) — kafle `Wall` / `Floor` / `StairsDown`, maski `visible`
+  i `explored`; mapa ma **120×60** (`MAP_WIDTH`/`MAP_HEIGHT`), a FOV ma promień
+  **8** (`FOV_RADIUS`) i używa rekurencyjnego shadowcastingu (8 oktantów).
+- `World` (`sim/world.rs`) — mapa + pozycja gracza + piętro + licznik tur + seed.
+  Tylko `try_move`, `wait` i `descend` zmieniają stan; nieudany ruch nie zużywa tury.
+- `GameRng` (`sim/rng.rs`) opakowuje `ChaCha8Rng`. Seed piętra to
+  `seed ^ (floor * 0x9E3779B97F4A7C15)`, a kolejne próby procgenu używają
+  `floor_seed ^ (attempt * 0x9E3779B97F4A7C15)`.
+- Procgen: nieparzyste piętra BSP, parzyste cellular automata. Po generacji
+  następuje jednoprzebiegowe łączenie komponentów L-korytarzami oraz walidacja:
+  flood fill od gracza, dokładnie jedna `StairsDown`, minimum 25% podłogi,
+  maksymalnie 5 prób. Start i schody dzieli dystans Chebysheva **≥ 5**
+  (relaksacja do 3 tylko dla małych lochów), a start leży na kaflu otwartym
+  (≥ 2 ortogonalnych sąsiadów, preferowane ≥ 3). `fallback_floor()` daje
+  deterministyczny, walidowany pokój ze startem w środku i schodami w odległości
+  ≥ 5. Vaulty przeniesione do M7.
+- Kamera (`ui/map_view.rs`): okno o rozmiarze panelu wyśrodkowane na graczu,
+  offset `clamp(0, mapa - widok)`; mapa mniejsza niż widok jest centrowana.
+  Glify: `#` ściana, `.` podłoga, `>` schody, `@` gracz; pamiętane, ale
+  niewidoczne kafle są przyciemnione (`theme::DIM`).
 
 ## Struktura katalogów
 
@@ -64,6 +90,8 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
 
 - Wersja Rusta jest przypięta przez `rust-toolchain.toml` do **1.88.0**
   (komponenty `rustfmt` i `clippy`).
+- `[profile.test] opt-level = 1` w `Cargo.toml` utrzymuje sweep 1000 seedów
+  poniżej 10 s, zachowując debug-assertions.
 - CI: `.github/workflows/ci.yml` uruchamia `cargo fmt --check`,
   `cargo clippy --all-targets -- -D warnings`, `cargo build` i `cargo test`
   przy push/PR do `main`.

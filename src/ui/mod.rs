@@ -5,6 +5,7 @@
 
 pub mod hud;
 pub mod layout;
+pub mod map_view;
 pub mod sidebar;
 pub mod terminal;
 pub mod theme;
@@ -13,7 +14,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::symbols;
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::app::App;
@@ -32,7 +33,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     };
 
     sidebar::render(frame, layout.sidebar, app);
-    render_map(frame, layout.map);
+    map_view::render(frame, layout.map, &app.world);
     hud::render(frame, layout.hud, app);
 
     if app.show_debug {
@@ -63,23 +64,6 @@ fn render_too_small(frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(lines).centered(), middle);
 }
 
-fn render_map(frame: &mut Frame, area: Rect) {
-    let block = panel("Poziom 1");
-    let inner = block.inner(area);
-
-    frame.render_widget(block, area);
-
-    // The real map renderer arrives in M2; M1 only shows the player glyph and
-    // a caption to prove the region is where it should be.
-    let content_area = inner.centered(Constraint::Percentage(100), Constraint::Length(2));
-    let lines = vec![
-        Line::from(Span::styled("@", theme::accent().fg(theme::PLAYER))),
-        Line::from(Span::styled("M1: layout", theme::muted())),
-    ];
-
-    frame.render_widget(Paragraph::new(lines).centered(), content_area);
-}
-
 fn render_debug_overlay(frame: &mut Frame, area: Rect, app: &App) {
     let width = area.width.min(46);
     let height = area.height.min(9);
@@ -90,9 +74,11 @@ fn render_debug_overlay(frame: &mut Frame, area: Rect, app: &App) {
     let lines = vec![
         Line::from(format!("seed: {}", app.seed)),
         Line::from(format!("rozmiar: {}x{}", area.width, area.height)),
-        Line::from(format!("tura: {}", app.turn)),
+        Line::from(format!("tura: {}", app.world.turn)),
         Line::from(format!("ramki: {}", app.frames)),
         Line::from(format!("fps: {}", app.fps())),
+        Line::from(format!("pos: {}", app.world.player)),
+        Line::from(format!("pietro: {}", app.world.floor)),
     ];
 
     let paragraph = Paragraph::new(lines)

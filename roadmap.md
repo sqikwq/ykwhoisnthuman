@@ -7,7 +7,7 @@ Terminalowy roguelike (Rust + ratatui + crossterm, setting: mroczne fantasy / lo
 > Nie usuwaj ukończonych pozycji — roadmapa jest też historią projektu.
 > Zaktualizuj też pole **Aktualny etap**.
 
-**Aktualny etap:** M2 — Mapa i ruch
+**Aktualny etap:** M3 — Walka i AI
 
 ---
 
@@ -35,13 +35,13 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 
 **Kryterium akceptacji:** dla 120×40 mapa ma 96×34, sidebar 24 kol., HUD 6 wierszy; resize nie psuje proporcji.
 
-## M2 — Mapa i ruch
-- [ ] Procgen: BSP + pieczary + vaulty, walidacja spójności (flood fill)
-- [ ] Ruch `@`: hjkl / strzałki / yubn, tura liczona
-- [ ] FOV (shadowcasting) + mgła wojny + pamięć mapy
-- [ ] Kamera podążająca za graczem
-- [ ] Schody (`>`), przejścia między piętrami
-- [ ] Deterministyczny RNG z seeda
+## M2 — Mapa i ruch (2026-12-05)
+- [x] Procgen: BSP + pieczary + walidacja spójności (vaulty przeniesione do M7)
+- [x] Ruch `@`: hjkl / strzałki / yubn, tura liczona
+- [x] FOV (shadowcasting) + mgła wojny + pamięć mapy
+- [x] Kamera podążająca za graczem
+- [x] Schody (`>`), przejścia między piętrami
+- [x] Deterministyczny RNG z seeda
 
 **Kryterium akceptacji:** ten sam seed daje identyczny loch; 1000 seedów przechodzi walidację connectivity.
 
@@ -86,6 +86,7 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 - [ ] Bestiariusz uczący słabości
 - [ ] Mutacje/klątwy z tradeoffem
 - [ ] Zegar zagłady na piętrze
+- [ ] Vaulty z zawartością (prefabrykaty + loot)
 - [ ] Sweep symulacji na 1000 seedów (win rate, długość prób)
 
 **Kryterium akceptacji:** brak przegenerowanych/nieprzechodnich lochów, krzywa trudności rośnie z głębokością.
@@ -111,3 +112,5 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 | 2026-12-03 | M1 | Layout Preset A w `src/ui/layout.rs::compute`: sidebar `clamp(W/5, 22, 30)`, HUD `clamp(H/6, 5, 8)`, mapa reszta; komunikaty dla terminala < 100×30; sidebar z zakładkami (Skille/Postęp/Statusy), HUD HP/MP/XP + ekwipunek + 3 linie logu, mapa z placeholderem `@`; overlay debug F1 (seed, rozmiar, tura, ramki, FPS); 15 testów zielonych. |
 | 2026-12-03 | M1 | Poprawki po przeglądzie: tytuł zakładki, jednolite i kontrastowe etykiety pasków, test Esc, wspólny panel(), zawijanie logu. |
 | 2026-12-05 | M1 | Domknięcie: globalne tło UI, testy zawijania logu i etykiet na 100x30/120x40. |
+| 2026-12-05 | M2 | Procgen BSP/CA z jednoprzebiegowym łączeniem komponentów i walidacją (1000 seedów × piętra 1–3), rekurencyjny shadowcasting (FOV 8, mgła wojny), mapa 120×60, deterministyczny `ChaCha8Rng`, ruch `hjkl`/strzałki/`yubn`, czekanie `.`/`5`, schody `>`, kamera z clampem, `map_view`, overlay debug z pozycją i piętrem; vaulty przesunięte do M7. |
+| 2026-12-05 | M2 | Poprawki po przeglądzie: dystans start-schody >= 5, start na otwartym kaflu, poprawny fallback, usunięty allow(dead_code). Zależności noise/pathfinding pozostają zarezerwowane (M3/M7). |

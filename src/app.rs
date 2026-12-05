@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 
+use crate::sim::world::World;
 use crate::ui;
 
 /// Rolling window used to estimate the redraw rate.
@@ -52,8 +53,8 @@ pub struct App {
     pub seed: u64,
     /// Whether the debug overlay is currently visible.
     pub show_debug: bool,
-    /// Current turn counter.
-    pub turn: u64,
+    /// Mutable simulation state: map, player, floor, and turns.
+    pub world: World,
     /// Whether the event loop should keep running.
     pub running: bool,
     /// Currently selected sidebar tab.
@@ -78,7 +79,7 @@ impl App {
         Self {
             seed,
             show_debug: debug,
-            turn: 0,
+            world: World::new(seed),
             running: true,
             tab: SidebarTab::default(),
             hp: (42, 50),
@@ -114,6 +115,37 @@ impl App {
             KeyCode::Char('2') => self.tab = SidebarTab::Progress,
             KeyCode::Char('3') => self.tab = SidebarTab::Statuses,
             KeyCode::F(1) => self.show_debug = !self.show_debug,
+            KeyCode::Char('h') | KeyCode::Left => {
+                self.world.try_move(-1, 0);
+            }
+            KeyCode::Char('l') | KeyCode::Right => {
+                self.world.try_move(1, 0);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.world.try_move(0, -1);
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.world.try_move(0, 1);
+            }
+            KeyCode::Char('y') => {
+                self.world.try_move(-1, -1);
+            }
+            KeyCode::Char('u') => {
+                self.world.try_move(1, -1);
+            }
+            KeyCode::Char('b') => {
+                self.world.try_move(-1, 1);
+            }
+            KeyCode::Char('n') => {
+                self.world.try_move(1, 1);
+            }
+            KeyCode::Char('.') | KeyCode::Char('5') => self.world.wait(),
+            KeyCode::Char('>') => {
+                if self.world.descend() {
+                    let level = self.world.floor;
+                    self.log.push(format!("Schodzisz na poziom {level}."));
+                }
+            }
             _ => {}
         }
     }
@@ -188,7 +220,7 @@ mod tests {
 
         assert_eq!(app.seed, 1234);
         assert!(app.show_debug);
-        assert_eq!(app.turn, 0);
+        assert_eq!(app.world.turn, 0);
         assert!(app.running);
         assert_eq!(app.tab, SidebarTab::Skills);
         assert_eq!(app.hp, (42, 50));
@@ -262,5 +294,75 @@ mod tests {
 
         assert_eq!(app.frames, 2);
         assert_eq!(app.fps(), 2);
+    }
+
+    #[test]
+    fn wait_keys_advance_the_turn() {
+        let mut app = App::new(0, false);
+
+        app.handle_event(press(KeyCode::Char('.')));
+        assert_eq!(app.world.turn, 1);
+
+        app.handle_event(press(KeyCode::Char('5')));
+        assert_eq!(app.world.turn, 2);
+    }
+
+    #[test]
+    fn movement_keys_attempt_a_step() {
+        let mut app = App::new(0, false);
+        let player = app.world.player;
+
+        // The player always starts connected to at least one other floor tile.
+        let (key, dx, dy) = [
+            (KeyCode::Char('h'), -1, 0),
+            (KeyCode::Char('l'), 1, 0),
+            (KeyCode::Char('k'), 0, -1),
+            (KeyCode::Char('j'), 0, 1),
+        ]
+        .into_iter()
+        .find(|&(_, dx, dy)| app.world.map.is_walkable(player.offset(dx, dy)))
+        .expect("player must have a walkable neighbour");
+
+        app.handle_event(press(key));
+
+        assert_eq!(app.world.player, player.offset(dx, dy));
+        assert_eq!(app.world.turn, 1);
+    }
+
+    #[test]
+    fn descend_key_moves_to_the_next_floor_and_logs_it() {
+        use crate::sim::map::Tile;
+
+        let mut app = App::new(7, false);
+        let stairs = (0..i32::from(app.world.map.height()))
+            .flat_map(|y| (0..i32::from(app.world.map.width())).map(move |x| (x, y)))
+            .map(|(x, y)| crate::sim::point::Point::new(x, y))
+            .find(|&point| app.world.map.get(point) == Some(Tile::StairsDown))
+            .expect("generated floor always has stairs");
+
+        app.world.player = stairs;
+        app.handle_event(press(KeyCode::Char('>')));
+
+        assert_eq!(app.world.floor, 2);
+        assert!(
+            app.log
+                .iter()
+                .any(|entry| entry == "Schodzisz na poziom 2."),
+            "log was: {:?}",
+            app.log
+        );
+    }
+
+    #[test]
+    fn descend_key_off_stairs_does_nothing() {
+        let mut app = App::new(7, false);
+        let floor = app.world.floor;
+        let turn = app.world.turn;
+
+        // A fresh spawn is never on the stairs, so `>` must be a no-op.
+        app.handle_event(press(KeyCode::Char('>')));
+
+        assert_eq!(app.world.floor, floor);
+        assert_eq!(app.world.turn, turn);
     }
 }

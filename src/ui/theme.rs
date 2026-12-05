@@ -12,6 +12,8 @@ pub const BG: Color = Color::Rgb(10, 10, 14);
 pub const FG: Color = Color::Rgb(214, 214, 220);
 /// Muted text for hints, dividers, and secondary information.
 pub const MUTED: Color = Color::Rgb(120, 120, 132);
+/// Dimmed map tiles remembered from earlier turns.
+pub const DIM: Color = Color::Rgb(64, 64, 76);
 /// Accent used for titles, the player glyph, and filled progress bars.
 pub const ACCENT: Color = Color::Rgb(198, 166, 96);
 /// Health bar color.
