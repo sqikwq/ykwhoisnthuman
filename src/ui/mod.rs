@@ -1,64 +1,339 @@
 //! Terminal UI rendering.
+//!
+//! [`render`] is the single entry point. It computes the Preset A layout,
+//! delegates each region to a module, and draws the optional debug overlay.
 
+pub mod hud;
+pub mod layout;
+pub mod sidebar;
 pub mod terminal;
 pub mod theme;
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
-use ratatui::text::Line;
-use ratatui::widgets::Paragraph;
+use ratatui::symbols;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::app::App;
 
 /// Renders the current application state.
-///
-/// This is a placeholder for M0. The Preset A layout arrives in M1.
 pub fn render(frame: &mut Frame, app: &App) {
     let area = frame.area();
 
-    let [_, center, _] = Layout::vertical([
+    // Paint the whole screen first so every panel sits on the same dark
+    // background instead of inheriting the terminal's default color.
+    frame.render_widget(Block::default().style(Style::new().bg(theme::BG)), area);
+
+    let Ok(layout) = layout::compute(area) else {
+        render_too_small(frame, area);
+        return;
+    };
+
+    sidebar::render(frame, layout.sidebar, app);
+    render_map(frame, layout.map);
+    hud::render(frame, layout.hud, app);
+
+    if app.show_debug {
+        render_debug_overlay(frame, area, app);
+    }
+}
+
+/// Renders the minimum-size message and nothing else.
+fn render_too_small(frame: &mut Frame, area: Rect) {
+    let [_, middle, _] = Layout::vertical([
         Constraint::Fill(1),
-        Constraint::Length(6),
+        Constraint::Length(2),
         Constraint::Fill(1),
     ])
     .areas(area);
 
-    let debug = if app.debug { "on" } else { "off" };
     let lines = vec![
-        Line::from("ykwhoisnthuman"),
-        Line::from("M0: setup projektu"),
+        Line::from("Terminal za maly"),
+        Line::from(format!(
+            "wymagane {}x{}, masz {}x{}",
+            layout::MIN_WIDTH,
+            layout::MIN_HEIGHT,
+            area.width,
+            area.height
+        )),
+    ];
+
+    frame.render_widget(Paragraph::new(lines).centered(), middle);
+}
+
+fn render_map(frame: &mut Frame, area: Rect) {
+    let block = panel("Poziom 1");
+    let inner = block.inner(area);
+
+    frame.render_widget(block, area);
+
+    // The real map renderer arrives in M2; M1 only shows the player glyph and
+    // a caption to prove the region is where it should be.
+    let content_area = inner.centered(Constraint::Percentage(100), Constraint::Length(2));
+    let lines = vec![
+        Line::from(Span::styled("@", theme::accent().fg(theme::PLAYER))),
+        Line::from(Span::styled("M1: layout", theme::muted())),
+    ];
+
+    frame.render_widget(Paragraph::new(lines).centered(), content_area);
+}
+
+fn render_debug_overlay(frame: &mut Frame, area: Rect, app: &App) {
+    let width = area.width.min(46);
+    let height = area.height.min(9);
+    let overlay = area.centered(Constraint::Length(width), Constraint::Length(height));
+
+    frame.render_widget(Clear, overlay);
+
+    let lines = vec![
         Line::from(format!("seed: {}", app.seed)),
-        Line::from(format!("debug: {debug}")),
-        Line::from("q - wyjscie"),
+        Line::from(format!("rozmiar: {}x{}", area.width, area.height)),
+        Line::from(format!("tura: {}", app.turn)),
+        Line::from(format!("ramki: {}", app.frames)),
+        Line::from(format!("fps: {}", app.fps())),
     ];
 
     let paragraph = Paragraph::new(lines)
-        .alignment(Alignment::Center)
-        .style(Style::default());
+        .style(theme::text())
+        .block(panel("DEBUG (F1)"));
 
-    frame.render_widget(paragraph, center);
+    frame.render_widget(paragraph, overlay);
+}
+
+/// Builds a bordered panel with an accent title.
+///
+/// Titles are padded with one space on each side when they fit the narrowest
+/// panel (the sidebar at 100 columns); longer titles are left as-is so they are
+/// not truncated.
+pub(crate) fn panel(title: &str) -> Block<'static> {
+    const NARROWEST_TITLE_WIDTH: usize = 20;
+
+    let label = if title.chars().count() + 2 <= NARROWEST_TITLE_WIDTH {
+        format!(" {title} ")
+    } else {
+        title.to_owned()
+    };
+
+    Block::bordered()
+        .border_set(symbols::border::ROUNDED)
+        .border_style(theme::border())
+        .title(Line::from(label).style(theme::accent()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::SidebarTab;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+    use ratatui::style::Color;
 
-    #[test]
-    fn render_draws_the_title() {
-        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("test terminal");
-        let app = App::new(42, false);
+    fn draw_rows(width: u16, height: u16, app: &App) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
 
         terminal
-            .draw(|frame| render(frame, &app))
+            .draw(|frame| render(frame, app))
             .expect("headless draw");
 
         let buffer = terminal.backend().buffer();
-        let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
 
-        assert!(text.contains("ykwhoisnthuman"), "buffer was: {text:?}");
-        assert!(text.contains("M0: setup projektu"));
+        (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    fn draw(width: u16, height: u16, app: &App) -> String {
+        draw_rows(width, height, app).concat()
+    }
+
+    fn find_text(buffer: &Buffer, needle: &str) -> (u16, u16) {
+        for y in 0..buffer.area.height {
+            let row: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+
+            if let Some(byte_index) = row.find(needle) {
+                let x = row[..byte_index].chars().count() as u16;
+                return (x, y);
+            }
+        }
+
+        panic!("missing text {needle:?}");
+    }
+
+    fn relative_luminance(color: Color) -> f64 {
+        let Color::Rgb(red, green, blue) = color else {
+            panic!("expected an RGB color, got {color:?}");
+        };
+
+        let channel = |value: u8| {
+            let value = f64::from(value) / 255.0;
+            if value <= 0.039_28 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+
+        0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue)
+    }
+
+    fn contrast_ratio(a: Color, b: Color) -> f64 {
+        let (lighter, darker) = {
+            let (a, b) = (relative_luminance(a), relative_luminance(b));
+            if a >= b { (a, b) } else { (b, a) }
+        };
+
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[test]
+    fn renders_all_regions_on_a_full_size_terminal() {
+        let app = App::new(42, false);
+        let text = draw(120, 40, &app);
+
+        assert!(text.contains("Skille"), "buffer was: {text:?}");
+        assert!(text.contains("Poziom 1"), "buffer was: {text:?}");
+        assert!(text.contains("HP 42/50"), "buffer was: {text:?}");
+        assert!(text.contains("MP 18/30"), "buffer was: {text:?}");
+        assert!(text.contains("XP 120/200"), "buffer was: {text:?}");
+    }
+
+    #[test]
+    fn progress_tab_title_is_visible_at_minimum_size() {
+        let mut app = App::new(0, false);
+        app.tab = SidebarTab::Progress;
+
+        let rows = draw_rows(100, 30, &app);
+        // Row 0 holds the tabs; row 1 is the top border of the tab body.
+        let sidebar_top: String = rows[1].chars().take(22).collect();
+
+        assert!(
+            sidebar_top.contains("Od ostatniej próby"),
+            "row was: {sidebar_top:?}"
+        );
+    }
+
+    #[test]
+    fn gauge_labels_are_uniform_and_high_contrast_at_minimum_size() {
+        let app = App::new(42, false);
+
+        for (width, height) in [(100, 30), (120, 40)] {
+            let mut terminal =
+                Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+
+            terminal
+                .draw(|frame| render(frame, &app))
+                .expect("headless draw");
+
+            let buffer = terminal.backend().buffer();
+
+            for (label, fill) in [
+                ("HP 42/50", theme::HP),
+                ("MP 18/30", theme::MP),
+                ("XP 120/200", theme::XP),
+            ] {
+                let (x, y) = find_text(buffer, label);
+                let first = &buffer[(x, y)];
+
+                assert_eq!(first.fg, theme::FG, "{width}x{height} {label:?} fg");
+                assert_eq!(first.bg, theme::BG, "{width}x{height} {label:?} bg");
+
+                for offset in 0..label.chars().count() as u16 {
+                    let cell = &buffer[(x + offset, y)];
+                    assert_eq!(
+                        cell.fg, first.fg,
+                        "{width}x{height} {label:?} cell {offset} fg"
+                    );
+                    assert_eq!(
+                        cell.bg, first.bg,
+                        "{width}x{height} {label:?} cell {offset} bg"
+                    );
+                }
+
+                let contrast = contrast_ratio(first.fg, first.bg);
+                assert!(
+                    contrast >= 4.5,
+                    "{width}x{height} contrast for {label:?} was {contrast}"
+                );
+
+                let bar_cells: Vec<_> = (0..width)
+                    .map(|column| &buffer[(column, y)])
+                    .filter(|cell| cell.symbol() == "─")
+                    .collect();
+
+                assert_eq!(
+                    bar_cells.first().map(|cell| cell.fg),
+                    Some(fill),
+                    "{width}x{height} filled bar for {label:?}"
+                );
+                assert_eq!(
+                    bar_cells.last().map(|cell| cell.fg),
+                    Some(theme::TRACK),
+                    "{width}x{height} unfilled bar for {label:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_log_entry_wraps_across_multiple_rows() {
+        let mut app = App::new(42, false);
+        let entry = "slowo ".repeat(16);
+        app.log = vec![entry.clone()];
+
+        let rows = draw_rows(100, 30, &app);
+        let hud = layout::compute(Rect::new(0, 0, 100, 30))
+            .expect("100x30 is supported")
+            .hud;
+        let [_, _, log_area] = Layout::horizontal([
+            Constraint::Percentage(44),
+            Constraint::Percentage(28),
+            Constraint::Percentage(28),
+        ])
+        .areas(hud);
+        let inner = panel("Log").inner(log_area);
+
+        let log_rows: Vec<String> = (inner.top()..inner.bottom())
+            .map(|y| {
+                (inner.left()..inner.right())
+                    .map(|x| rows[y as usize].chars().nth(x as usize).unwrap_or(' '))
+                    .collect()
+            })
+            .collect();
+
+        let non_empty = log_rows.iter().filter(|row| !row.trim().is_empty()).count();
+
+        assert!(non_empty >= 2, "log rows were: {log_rows:?}");
+
+        for row in &log_rows {
+            assert!(
+                !row.contains(&entry),
+                "single row contained the whole entry: {row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn renders_too_small_message_and_nothing_else() {
+        let app = App::new(42, false);
+        let text = draw(60, 20, &app);
+
+        assert!(text.contains("Terminal za maly"), "buffer was: {text:?}");
+        assert!(text.contains("wymagane 100x30, masz 60x20"));
+        assert!(!text.contains("Poziom 1"), "buffer was: {text:?}");
+    }
+
+    #[test]
+    fn debug_overlay_shows_seed_and_size() {
+        let app = App::new(7, true);
+        let text = draw(120, 40, &app);
+
+        assert!(text.contains("DEBUG (F1)"), "buffer was: {text:?}");
+        assert!(text.contains("seed: 7"), "buffer was: {text:?}");
+        assert!(text.contains("rozmiar: 120x40"), "buffer was: {text:?}");
     }
 }

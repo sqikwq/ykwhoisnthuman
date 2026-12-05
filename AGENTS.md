@@ -71,7 +71,12 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
 ## Konwencje
 
 - Klawisze: `hjkl`/strzałki + `yubn`, `.` czekaj, `g` podnieś, `i` ekwipunek,
-  `>` schody, `Tab` sidebar, `F1` debug, `?` pomoc, `q` wyjście.
+  `>` schody, `Tab` sidebar (następna zakładka), `1`/`2`/`3` bezpośredni wybór
+  zakładki, `F1` debug, `?` pomoc, `q`/`Esc` wyjście.
+- Proporcje layoutu liczy wyłącznie `src/ui/layout.rs::compute` — jedno źródło
+  prawdy dla sidebara, mapy i HUD. Nie duplikuj tych clampów w widgetach.
+- Teksty UI mogą zawierać polskie znaki diakrytyczne (UTF-8, szerokość 1), ale
+  **emoji są zabronione** — psują szerokość kolumn.
 - Każda zmiana zachowania = test (jednostkowy lub integracyjny).
 - Zapis gry atomowy (tmp + rename), wersjonowany z migracjami.
 - Jeden commit = jedna logiczna zmiana; opis po polsku lub angielsku, ale konsekwentnie.

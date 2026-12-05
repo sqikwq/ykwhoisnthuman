@@ -7,7 +7,7 @@ Terminalowy roguelike (Rust + ratatui + crossterm, setting: mroczne fantasy / lo
 > Nie usuwaj ukończonych pozycji — roadmapa jest też historią projektu.
 > Zaktualizuj też pole **Aktualny etap**.
 
-**Aktualny etap:** M1 — Layout UI (Preset A)
+**Aktualny etap:** M2 — Mapa i ruch
 
 ---
 
@@ -23,15 +23,15 @@ Cel: działający szkielet repo, z którego można bezpiecznie renderować TUI.
 
 **Kryterium akceptacji:** `cargo run` uruchamia i czysto zamyka aplikację, wyjście i panic nie psują terminala.
 
-## M1 — Layout UI (Preset A)
+## M1 — Layout UI (Preset A) (2026-12-03)
 Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 
-- [ ] Sidebar: `clamp(W/5, 22, 30)` kolumn, zakładki Skille / Postęp / Statusy
-- [ ] Mapa: reszta szerokości, górna część ekranu
-- [ ] HUD: `clamp(H/6, 5, 8)` wierszy — HP/MP/XP, ekwipunek, 3 linie logu
-- [ ] Minimalny rozmiar 100×30 z czytelnym komunikatem
-- [ ] Overlay debug (F1): FPS, seed, rozmiar terminala, tura
-- [ ] Testy jednostkowe layoutu dla różnych `W×H`
+- [x] Sidebar: `clamp(W/5, 22, 30)` kolumn, zakładki Skille / Postęp / Statusy
+- [x] Mapa: reszta szerokości, górna część ekranu
+- [x] HUD: `clamp(H/6, 5, 8)` wierszy — HP/MP/XP, ekwipunek, 3 linie logu
+- [x] Minimalny rozmiar 100×30 z czytelnym komunikatem
+- [x] Overlay debug (F1): FPS, seed, rozmiar terminala, tura
+- [x] Testy jednostkowe layoutu dla różnych `W×H`
 
 **Kryterium akceptacji:** dla 120×40 mapa ma 96×34, sidebar 24 kol., HUD 6 wierszy; resize nie psuje proporcji.
 
@@ -108,3 +108,6 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 | 2026-12-03 | M0 | Utworzenie roadmapy i pliku `AGENTS.md`, inicjalizacja repozytorium. |
 | 2026-12-03 | M0 | Szkielet Cargo (edition 2024), zależności, panic-safe terminal, `clap`, moduły, placeholder UI, CI; `crossterm` przez re-eksport `ratatui::crossterm`. |
 | 2026-12-03 | M0 | Poprawki po przeglądzie: spójność nazwy AGENTS.md w dokumentacji, CI przypięte do Rust 1.88.0. |
+| 2026-12-03 | M1 | Layout Preset A w `src/ui/layout.rs::compute`: sidebar `clamp(W/5, 22, 30)`, HUD `clamp(H/6, 5, 8)`, mapa reszta; komunikaty dla terminala < 100×30; sidebar z zakładkami (Skille/Postęp/Statusy), HUD HP/MP/XP + ekwipunek + 3 linie logu, mapa z placeholderem `@`; overlay debug F1 (seed, rozmiar, tura, ramki, FPS); 15 testów zielonych. |
+| 2026-12-03 | M1 | Poprawki po przeglądzie: tytuł zakładki, jednolite i kontrastowe etykiety pasków, test Esc, wspólny panel(), zawijanie logu. |
+| 2026-12-05 | M1 | Domknięcie: globalne tło UI, testy zawijania logu i etykiet na 100x30/120x40. |
