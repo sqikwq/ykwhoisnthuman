@@ -117,23 +117,14 @@ impl Map {
     /// Recomputes the visible mask around `origin` using recursive
     /// shadowcasting and marks every visible tile as explored.
     pub fn compute_fov(&mut self, origin: Point, radius: u8) {
-        self.reset_fov();
+        let visible = visible_tiles(self, origin, radius);
 
-        if !self.in_bounds(origin) {
-            return;
-        }
+        for (index, lit) in visible.into_iter().enumerate() {
+            self.visible[index] = lit;
 
-        self.reveal(origin);
-
-        let radius = i32::from(radius);
-        let mut shadowcast = Shadowcast {
-            map: self,
-            origin,
-            radius,
-        };
-
-        for octant in OCTANTS {
-            shadowcast.cast(1, 1.0, 0.0, octant);
+            if lit {
+                self.explored[index] = true;
+            }
         }
     }
 
@@ -147,11 +138,6 @@ impl Map {
         self.index(p).is_some_and(|index| self.explored[index])
     }
 
-    /// Clears the current visibility mask, leaving exploration memory intact.
-    pub fn reset_fov(&mut self) {
-        self.visible.fill(false);
-    }
-
     fn index(&self, p: Point) -> Option<usize> {
         if !self.in_bounds(p) {
             return None;
@@ -159,17 +145,44 @@ impl Map {
 
         Some(p.y as usize * usize::from(self.width) + p.x as usize)
     }
+}
 
-    fn reveal(&mut self, p: Point) {
-        if let Some(index) = self.index(p) {
-            self.visible[index] = true;
-            self.explored[index] = true;
-        }
+/// Computes visibility from `origin` without mutating the map.
+///
+/// Returns one flag per tile in row-major order. This is the pure core used by
+/// [`Map::compute_fov`] and by monster perception, which must not touch the
+/// player's fog of war.
+pub fn visible_tiles(map: &Map, origin: Point, radius: u8) -> Vec<bool> {
+    let mut visible = vec![false; map.tiles.len()];
+    visible_tiles_into(map, origin, radius, &mut visible);
+    visible
+}
+
+/// Fills `visible` with the tiles lit from `origin`, reusing caller storage.
+///
+/// `visible` must have one flag per map tile; a mismatched buffer is cleared and
+/// left all-false instead of panicking. No allocation happens here, which makes
+/// this the hot path for monster perception.
+pub fn visible_tiles_into(map: &Map, origin: Point, radius: u8, visible: &mut [bool]) {
+    visible.fill(false);
+
+    if visible.len() != map.tiles.len() || !map.in_bounds(origin) {
+        return;
     }
 
-    fn reveal_by_index(&mut self, index: usize) {
-        self.visible[index] = true;
-        self.explored[index] = true;
+    let radius = i32::from(radius);
+    let index = origin.y as usize * usize::from(map.width()) + origin.x as usize;
+    visible[index] = true;
+
+    let mut shadowcast = Shadowcast {
+        map,
+        origin,
+        radius,
+        visible,
+    };
+
+    for octant in OCTANTS {
+        shadowcast.cast(1, 1.0, 0.0, octant);
     }
 }
 
@@ -188,9 +201,10 @@ const OCTANTS: [[i32; 4]; 8] = [
 
 /// Borrowed state for one shadowcasting pass.
 struct Shadowcast<'a> {
-    map: &'a mut Map,
+    map: &'a Map,
     origin: Point,
     radius: i32,
+    visible: &'a mut [bool],
 }
 
 impl Shadowcast<'_> {
@@ -231,7 +245,7 @@ impl Shadowcast<'_> {
                 let within_radius = dx * dx + dy * dy <= radius * radius;
 
                 if within_radius && let Some(index) = self.map.index(point) {
-                    self.map.reveal_by_index(index);
+                    self.visible[index] = true;
                 }
 
                 let wall = tile.is_none_or(Tile::blocks_light);
@@ -327,6 +341,65 @@ mod tests {
     }
 
     #[test]
+    fn visible_tiles_matches_compute_fov_without_mutation() {
+        let mut map = open_room();
+
+        // Hide part of the room behind a pillar.
+        for y in 4..11 {
+            map.set(Point::new(6, y), Tile::Wall);
+        }
+
+        let origin = Point::new(3, 7);
+        let pure = visible_tiles(&map, origin, 8);
+
+        map.compute_fov(origin, 8);
+
+        for y in 0..i32::from(map.height()) {
+            for x in 0..i32::from(map.width()) {
+                let point = Point::new(x, y);
+                let index = y as usize * usize::from(map.width()) + x as usize;
+
+                assert_eq!(
+                    pure[index],
+                    map.is_visible(point),
+                    "mismatch at {point} (visible_tiles vs compute_fov)"
+                );
+            }
+        }
+
+        // A fresh copy starts with empty masks; calling the pure function on it
+        // must not write visibility or exploration state.
+        let mut fresh = open_room();
+
+        for y in 4..11 {
+            fresh.set(Point::new(6, y), Tile::Wall);
+        }
+
+        let _ = visible_tiles(&fresh, origin, 8);
+
+        assert!(
+            !fresh.is_visible(origin),
+            "visible_tiles must not write the visibility mask"
+        );
+        assert!(
+            !fresh.is_explored(origin),
+            "visible_tiles must not write exploration memory"
+        );
+    }
+
+    #[test]
+    fn visible_tiles_handles_out_of_bounds_origin() {
+        let map = open_room();
+        let visible = visible_tiles(&map, Point::new(-5, -5), 8);
+
+        assert_eq!(
+            visible.len(),
+            usize::from(map.width()) * usize::from(map.height())
+        );
+        assert!(visible.iter().all(|flag| !flag));
+    }
+
+    #[test]
     fn exploration_survives_resetting_the_fov() {
         let mut map = open_room();
         let origin = Point::new(7, 7);
@@ -335,7 +408,9 @@ mod tests {
         assert!(map.is_visible(origin.offset(1, 0)));
         assert!(map.is_explored(origin.offset(1, 0)));
 
-        map.reset_fov();
+        // A zero-radius recompute from a different tile clears visibility but
+        // keeps exploration memory intact.
+        map.compute_fov(origin.offset(2, 2), 0);
 
         assert!(!map.is_visible(origin.offset(1, 0)));
         assert!(map.is_explored(origin.offset(1, 0)));

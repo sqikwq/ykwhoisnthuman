@@ -7,7 +7,7 @@ Terminalowy roguelike (Rust + ratatui + crossterm, setting: mroczne fantasy / lo
 > Nie usuwaj ukończonych pozycji — roadmapa jest też historią projektu.
 > Zaktualizuj też pole **Aktualny etap**.
 
-**Aktualny etap:** M3 — Walka i AI
+**Aktualny etap:** M4 — Przedmioty i ekwipunek
 
 ---
 
@@ -45,12 +45,12 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 
 **Kryterium akceptacji:** ten sam seed daje identyczny loch; 1000 seedów przechodzi walidację connectivity.
 
-## M3 — Walka i AI
-- [ ] HP, obrażenia, trafienia/krytyki, śmierć
-- [ ] Potwory: szczur, szkielet, ghul, kultysta
-- [ ] AI: patrol, pogoń, ucieczka, tropienie po hałasie
-- [ ] Log zdarzeń + kolorowe komunikaty
-- [ ] Ekran śmierci z podsumowaniem próby
+## M3 — Walka i AI (2026-12-08)
+- [x] HP, obrażenia, trafienia/krytyki, śmierć
+- [x] Potwory: szczur, szkielet, ghul, kultysta
+- [x] AI: patrol, pogoń, ucieczka, tropienie po hałasie
+- [x] Log zdarzeń + kolorowe komunikaty
+- [x] Ekran śmierci z podsumowaniem próby
 
 **Kryterium akceptacji:** pełna pętla walki bez crashy, log pokazuje wszystkie zdarzenia.
 
@@ -114,3 +114,5 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 | 2026-12-05 | M1 | Domknięcie: globalne tło UI, testy zawijania logu i etykiet na 100x30/120x40. |
 | 2026-12-05 | M2 | Procgen BSP/CA z jednoprzebiegowym łączeniem komponentów i walidacją (1000 seedów × piętra 1–3), rekurencyjny shadowcasting (FOV 8, mgła wojny), mapa 120×60, deterministyczny `ChaCha8Rng`, ruch `hjkl`/strzałki/`yubn`, czekanie `.`/`5`, schody `>`, kamera z clampem, `map_view`, overlay debug z pozycją i piętrem; vaulty przesunięte do M7. |
 | 2026-12-05 | M2 | Poprawki po przeglądzie: dystans start-schody >= 5, start na otwartym kaflu, poprawny fallback, usunięty allow(dead_code). Zależności noise/pathfinding pozostają zarezerwowane (M3/M7). |
+| 2026-12-08 | M3 | Walka i AI: content potworów w `src/content/monsters.toml` (+ `toml`), model `Action`/`Event`/`Monster`/`Player`, deterministyczna formuła obrażeń z 10% krytem, bump-atak, śmierć i restart (`r`), spawn niezależnym RNG (3+2/piętro, limit 18, dystans >= 10), AI Asleep/Patrol/Chase/Flee/Investigate z czystym FOV i A*, kolorowy log 50 linii, ekran śmierci, HUD z realnym HP i licznikiem zabójstw; 83 testy, w tym sweep 1000 seedów spawnu na piętrach 1–3. |
+| 2026-12-08 | M3 | Domknięcie: profile.dev opt-level=1, test death screena 100x30, pomiar step z 18 potworami. |

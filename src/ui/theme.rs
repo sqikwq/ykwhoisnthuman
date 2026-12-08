@@ -33,6 +33,31 @@ pub const TRACK: Color = Color::Rgb(34, 34, 40);
 /// Player glyph color.
 pub const PLAYER: Color = Color::Rgb(240, 240, 240);
 
+/// Informational log lines, e.g. descending a floor.
+pub const INFO: Color = Color::Rgb(94, 190, 202);
+/// Rat glyph color.
+pub const RAT: Color = Color::Rgb(176, 138, 96);
+/// Skeleton glyph color.
+pub const SKELETON: Color = Color::Rgb(206, 206, 178);
+/// Ghoul glyph color.
+pub const GHOUL: Color = Color::Rgb(134, 170, 108);
+/// Cultist glyph color.
+pub const CULTIST: Color = Color::Rgb(178, 112, 168);
+
+/// Maps a symbolic content color name to a palette entry.
+///
+/// Unknown names fall back to the default foreground instead of panicking, so
+/// a content typo never takes the game down at runtime.
+pub fn monster_color(name: &str) -> Color {
+    match name {
+        "rat" => RAT,
+        "skeleton" => SKELETON,
+        "ghoul" => GHOUL,
+        "cultist" => CULTIST,
+        _ => FG,
+    }
+}
+
 /// Default body text style.
 pub const fn text() -> Style {
     Style::new().fg(FG)

@@ -79,7 +79,7 @@ pub fn render(frame: &mut Frame, area: Rect, world: &World) {
         i32::from(world.map.height()),
         i32::from(inner.width),
         i32::from(inner.height),
-        world.player,
+        world.player.pos,
     );
 
     let origin_x = i32::from(inner.x) + camera.pad_x;
@@ -112,8 +112,28 @@ pub fn render(frame: &mut Frame, area: Rect, world: &World) {
         }
     }
 
-    let player_x = origin_x + (world.player.x - camera.offset_x);
-    let player_y = origin_y + (world.player.y - camera.offset_y);
+    // Monsters sit above tiles but below the player. Only monsters in the
+    // player's current FOV are drawn; remembered positions stay hidden.
+    for monster in &world.monsters {
+        if !world.map.is_visible(monster.pos) {
+            continue;
+        }
+
+        let monster_x = origin_x + (monster.pos.x - camera.offset_x);
+        let monster_y = origin_y + (monster.pos.y - camera.offset_y);
+        let glyph = monster.template.glyph.to_string();
+
+        put_cell(
+            buffer,
+            monster_x,
+            monster_y,
+            &glyph,
+            Style::new().fg(theme::monster_color(&monster.template.color)),
+        );
+    }
+
+    let player_x = origin_x + (world.player.pos.x - camera.offset_x);
+    let player_y = origin_y + (world.player.pos.y - camera.offset_y);
     put_cell(
         buffer,
         player_x,
@@ -249,13 +269,10 @@ mod tests {
         map.set(Point::new(2, 1), Tile::Floor);
         map.compute_fov(Point::new(2, 1), 8);
 
-        let world = World {
-            map,
-            player: Point::new(2, 1),
-            floor: 1,
-            turn: 0,
-            seed: 0,
-        };
+        let mut world = World::new(0);
+        world.map = map;
+        world.player.pos = Point::new(2, 1);
+        world.monsters.clear();
 
         let mut terminal = Terminal::new(TestBackend::new(20, 9)).expect("test terminal");
         terminal
@@ -268,5 +285,71 @@ mod tests {
             .collect();
 
         assert!(text.contains('@'), "buffer was: {text:?}");
+    }
+
+    fn template(id: &str) -> &'static crate::content::MonsterTemplate {
+        crate::content::monsters()
+            .monsters
+            .iter()
+            .find(|monster| monster.id == id)
+            .expect("template exists")
+    }
+
+    /// Draws and returns only the map panel's rows, so unrelated UI text cannot
+    /// fake a monster glyph.
+    fn draw_map_rows(app: &App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("test terminal");
+
+        terminal
+            .draw(|frame| crate::ui::render(frame, app))
+            .expect("headless draw");
+
+        let buffer = terminal.backend().buffer();
+        let map = crate::ui::layout::compute(Rect::new(0, 0, 120, 40))
+            .expect("120x40 is supported")
+            .map;
+
+        (map.top()..map.bottom())
+            .map(|y| {
+                (map.left()..map.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn visible_monsters_are_drawn_and_hidden_ones_are_not() {
+        let mut app = App::new(42, false);
+        app.world.monsters.clear();
+
+        let player = app.world.player.pos;
+        let visible = (0..9)
+            .flat_map(|dy| (0..9).map(move |dx| player.offset(dx - 4, dy - 4)))
+            .find(|&point| {
+                point != player
+                    && app.world.map.is_visible(point)
+                    && app.world.map.is_walkable(point)
+            })
+            .expect("the player has a visible neighbour");
+
+        app.world
+            .monsters
+            .push(crate::sim::entity::Monster::new(template("ghoul"), visible));
+
+        let map = draw_map_rows(&app);
+        assert!(map.contains('g'), "visible ghoul glyph missing: {map:?}");
+
+        // Put the ghoul on a remembered but currently invisible tile.
+        app.world.monsters[0].pos = (0..i32::from(app.world.map.height()))
+            .flat_map(|y| (0..i32::from(app.world.map.width())).map(move |x| Point::new(x, y)))
+            .find(|&point| app.world.map.is_walkable(point) && !app.world.map.is_visible(point))
+            .expect("an invisible walkable tile exists");
+
+        let map = draw_map_rows(&app);
+        assert!(
+            !map.contains('g'),
+            "hidden ghoul glyph must not be drawn: {map:?}"
+        );
     }
 }

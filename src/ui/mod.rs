@@ -3,8 +3,10 @@
 //! [`render`] is the single entry point. It computes the Preset A layout,
 //! delegates each region to a module, and draws the optional debug overlay.
 
+pub mod death_screen;
 pub mod hud;
 pub mod layout;
+pub mod log;
 pub mod map_view;
 pub mod sidebar;
 pub mod terminal;
@@ -26,6 +28,11 @@ pub fn render(frame: &mut Frame, app: &App) {
     // Paint the whole screen first so every panel sits on the same dark
     // background instead of inheriting the terminal's default color.
     frame.render_widget(Block::default().style(Style::new().bg(theme::BG)), area);
+
+    if app.world.is_dead() {
+        death_screen::render(frame, area, app);
+        return;
+    }
 
     let Ok(layout) = layout::compute(area) else {
         render_too_small(frame, area);
@@ -66,7 +73,7 @@ fn render_too_small(frame: &mut Frame, area: Rect) {
 
 fn render_debug_overlay(frame: &mut Frame, area: Rect, app: &App) {
     let width = area.width.min(46);
-    let height = area.height.min(9);
+    let height = area.height.min(11);
     let overlay = area.centered(Constraint::Length(width), Constraint::Length(height));
 
     frame.render_widget(Clear, overlay);
@@ -77,8 +84,17 @@ fn render_debug_overlay(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(format!("tura: {}", app.world.turn)),
         Line::from(format!("ramki: {}", app.frames)),
         Line::from(format!("fps: {}", app.fps())),
-        Line::from(format!("pos: {}", app.world.player)),
+        Line::from(format!("pos: {}", app.world.player.pos)),
         Line::from(format!("pietro: {}", app.world.floor)),
+        Line::from(format!("potwory: {}", app.world.monsters.len())),
+        Line::from(format!(
+            "stan: {}",
+            if app.world.is_dead() {
+                "Dead"
+            } else {
+                "Playing"
+            }
+        )),
     ];
 
     let paragraph = Paragraph::new(lines)
@@ -183,7 +199,7 @@ mod tests {
 
         assert!(text.contains("Skille"), "buffer was: {text:?}");
         assert!(text.contains("Poziom 1"), "buffer was: {text:?}");
-        assert!(text.contains("HP 42/50"), "buffer was: {text:?}");
+        assert!(text.contains("HP 50/50"), "buffer was: {text:?}");
         assert!(text.contains("MP 18/30"), "buffer was: {text:?}");
         assert!(text.contains("XP 120/200"), "buffer was: {text:?}");
     }
@@ -205,7 +221,9 @@ mod tests {
 
     #[test]
     fn gauge_labels_are_uniform_and_high_contrast_at_minimum_size() {
-        let app = App::new(42, false);
+        let mut app = App::new(42, false);
+        // Damage the hero so the HP bar has both filled and unfilled cells.
+        app.world.player.hp = 25;
 
         for (width, height) in [(100, 30), (120, 40)] {
             let mut terminal =
@@ -218,7 +236,7 @@ mod tests {
             let buffer = terminal.backend().buffer();
 
             for (label, fill) in [
-                ("HP 42/50", theme::HP),
+                ("HP 25/50", theme::HP),
                 ("MP 18/30", theme::MP),
                 ("XP 120/200", theme::XP),
             ] {
@@ -269,7 +287,8 @@ mod tests {
     fn long_log_entry_wraps_across_multiple_rows() {
         let mut app = App::new(42, false);
         let entry = "slowo ".repeat(16);
-        app.log = vec![entry.clone()];
+        app.log = log::Log::new();
+        app.log.push(entry.clone(), theme::text());
 
         let rows = draw_rows(100, 30, &app);
         let hud = layout::compute(Rect::new(0, 0, 100, 30))
@@ -321,5 +340,17 @@ mod tests {
         assert!(text.contains("DEBUG (F1)"), "buffer was: {text:?}");
         assert!(text.contains("seed: 7"), "buffer was: {text:?}");
         assert!(text.contains("rozmiar: 120x40"), "buffer was: {text:?}");
+    }
+
+    #[test]
+    fn hud_shows_real_player_hit_points_and_kills() {
+        let mut app = App::new(42, false);
+        app.world.player.hp = 37;
+        app.world.kills = 3;
+
+        let text = draw(120, 40, &app);
+
+        assert!(text.contains("HP 37/50"), "buffer was: {text:?}");
+        assert!(text.contains("Zabójstwa: 3"), "buffer was: {text:?}");
     }
 }

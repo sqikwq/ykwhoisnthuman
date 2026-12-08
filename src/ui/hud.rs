@@ -1,8 +1,8 @@
 //! Bottom HUD: hero stats, equipment, and the recent log.
 //!
 //! The HUD is split horizontally into 44% / 28% / 28% so that the gauges stay
-//! readable while the log keeps room for messages. All values come from
-//! [`App`]; for M1 they are placeholders.
+//! readable while the log keeps room for messages. HP comes from the
+//! simulation; MP and XP stay placeholders until M4/M5.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -36,11 +36,31 @@ fn render_hero(frame: &mut Frame, area: Rect, app: &App) {
 
     frame.render_widget(block, area);
 
-    let [hp_row, mp_row, xp_row] = Layout::vertical([Constraint::Length(1); 3]).areas(inner);
+    let hp = (
+        app.world.player.hp.max(0) as u32,
+        app.world.player.max_hp.max(0) as u32,
+    );
 
-    frame.render_widget(stat_gauge("HP", app.hp, theme::HP), hp_row);
-    frame.render_widget(stat_gauge("MP", app.mp, theme::MP), mp_row);
-    frame.render_widget(stat_gauge("XP", app.xp, theme::XP), xp_row);
+    // The kill counter needs a fourth row; short HUDs keep the three gauges.
+    if inner.height >= 4 {
+        let [hp_row, mp_row, xp_row, kills_row] =
+            Layout::vertical([Constraint::Length(1); 4]).areas(inner);
+
+        frame.render_widget(stat_gauge("HP", hp, theme::HP), hp_row);
+        frame.render_widget(stat_gauge("MP", app.mp, theme::MP), mp_row);
+        frame.render_widget(stat_gauge("XP", app.xp, theme::XP), xp_row);
+        frame.render_widget(
+            Paragraph::new(Line::from(format!("Zabójstwa: {}", app.world.kills)))
+                .style(theme::text()),
+            kills_row,
+        );
+    } else {
+        let [hp_row, mp_row, xp_row] = Layout::vertical([Constraint::Length(1); 3]).areas(inner);
+
+        frame.render_widget(stat_gauge("HP", hp, theme::HP), hp_row);
+        frame.render_widget(stat_gauge("MP", app.mp, theme::MP), mp_row);
+        frame.render_widget(stat_gauge("XP", app.xp, theme::XP), xp_row);
+    }
 }
 
 fn render_equipment(frame: &mut Frame, area: Rect) {
@@ -58,14 +78,7 @@ fn render_equipment(frame: &mut Frame, area: Rect) {
 }
 
 fn render_log(frame: &mut Frame, area: Rect, app: &App) {
-    // Show only the newest lines, keeping the newest at the bottom.
-    let start = app.log.len().saturating_sub(LOG_LINES);
-    let lines: Vec<Line<'static>> = app.log[start..]
-        .iter()
-        .map(|entry| Line::from(entry.clone()))
-        .collect();
-
-    let paragraph = Paragraph::new(lines)
+    let paragraph = Paragraph::new(app.log.widget_lines(LOG_LINES))
         .style(theme::text())
         .wrap(Wrap { trim: true })
         .block(panel("Log"));

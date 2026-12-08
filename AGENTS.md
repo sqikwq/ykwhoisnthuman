@@ -22,11 +22,12 @@ Zmiana kodu bez aktualizacji obu plików = nieukończone zadanie.
 ## Projekt w skrócie
 
 - **Gra:** terminalowy roguelike, mroczne fantasy / loch.
-- **Stack:** Rust (edition 2024) + `ratatui` + `crossterm`.
+- **Stack:** Rust (edition 2024) + `ratatui` + `crossterm`, dane w TOML (`toml` crate).
 - **Zasada nadrzędna:** logika w `src/sim/` nie może zależeć od UI. Symulacja jest
   deterministyczna (seed) i testowalna headless.
 - **Dane gry** (potwory, itemy, skille, vaulty) trzymamy w `src/content/` (TOML),
-  nie hardkodujemy ich w logice.
+  nie hardkodujemy ich w logice. `content` może być czytane przez `sim` i `ui`,
+  ale sam nie zna ani symulacji, ani terminala.
 
 ## Layout UI (Preset A — obowiązujący)
 
@@ -38,7 +39,10 @@ Zmiana kodu bez aktualizacji obu plików = nieukończone zadanie.
 | Minimum | 100×30, poniżej czytelny komunikat |
 
 Sidebar: zakładki **Skille** / **Postęp od ostatniej próby** / **Statusy**.
-HUD: paski HP/MP/XP, ekwipunek, 3 linie logu.
+HUD: paski HP/MP/XP, ekwipunek, 3 linie logu; HP pochodzi z `world.player`,
+MP/XP są placeholderami do M4/M5. Gdy HUD ma ≥ 4 wiersze wewnątrz, dochodzi
+linia `Zabójstwa: N` (przy 100×30 zostają same paski). Po śmierci cały ekran
+zastępuje `ui/death_screen.rs`.
 
 ## Architektura symulacji (sim)
 
@@ -48,11 +52,41 @@ HUD: paski HP/MP/XP, ekwipunek, 3 linie logu.
 - `Map` (`sim/map.rs`) — kafle `Wall` / `Floor` / `StairsDown`, maski `visible`
   i `explored`; mapa ma **120×60** (`MAP_WIDTH`/`MAP_HEIGHT`), a FOV ma promień
   **8** (`FOV_RADIUS`) i używa rekurencyjnego shadowcastingu (8 oktantów).
-- `World` (`sim/world.rs`) — mapa + pozycja gracza + piętro + licznik tur + seed.
-  Tylko `try_move`, `wait` i `descend` zmieniają stan; nieudany ruch nie zużywa tury.
+- `World` (`sim/world.rs`) — mapa + `Player` + `Vec<Monster>` + piętro + licznik tur
+  + seed + zabójstwa + XP + `GameState` (`Playing`/`Dead { killer }`). Stan zmienia
+  wyłącznie `World::step(Action) -> Vec<Event>`; wrappery `try_move`, `wait`,
+  `descend` istnieją tylko dla testów (`#[cfg(test)]`). `Move` w ścianę daje
+  `Event::Blocked` bez zużycia tury; `Descend` poza schodami nic nie robi.
+  Po śmierci `step` zwraca pusty wektor i nie zmienia tury.
+- `Action` (`sim/action.rs`) — `Move { dx, dy }`, `Wait`, `Descend`. UI mapuje
+  klawisze na akcje, symulacja nigdy nie widzi kodów klawiszy.
+- `Event` (`sim/event.rs`) — dane bez tekstu UI: `PlayerHit`, `MonsterHit`,
+  `MonsterKilled`, `PlayerDied`, `Descended`, `Blocked`. Polskie zdania i kolory
+  powstają wyłącznie w `ui/log.rs` i `ui/death_screen.rs`.
+- Potwory (`sim/entity.rs`) mają `&'static MonsterTemplate` z contentu, `hp`,
+  `AiState` (`Asleep`/`Patrol`/`Chase`/`Flee`/`Investigate`) i ostatni znany cel.
+- Walka (`sim/combat.rs`): `dmg = (attack - defense/2).max(1) + rng.range(-2, 3)`,
+  potem `.max(1)`; 10% szansy na kryt podwajający obrażenia. Bump na kafel
+  potwora = atak gracza (gracz się nie rusza, tura mija, zawsze trafia). Potwór
+  atakuje, gdy po decyzji jest w odległości Chebysheva ≤ 1; monstra też mogą
+  krytować (event nie niesie wtedy osobnego pola).
+- AI (`sim/ai.rs`): pusta lista sąsiadów nie panikuje. `Asleep` budzi się na
+  kontakt wzrokowy (FOV 8) albo hałas w promieniu `noise_radius`; `Patrol` losowo
+  stąpa/sto i przechodzi w `Chase`; `Chase`/`Investigate` idą po A* (8 sąsiadów,
+  koszt 10/14) do ostatniej pozycji gracza, omijając ściany, innych potworów
+  i gracza; `Flee` włącza się raz przy `hp * 100 <= max_hp * flee_hp_percent`
+  i graczu ≤ 2 kafle, trwa do końca i maksymalizuje dystans (albo atakuje
+  w kozi rogu). Hałas robi `Move` (także bump-atak) i `Descend`; `Wait` nie.
 - `GameRng` (`sim/rng.rs`) opakowuje `ChaCha8Rng`. Seed piętra to
-  `seed ^ (floor * 0x9E3779B97F4A7C15)`, a kolejne próby procgenu używają
-  `floor_seed ^ (attempt * 0x9E3779B97F4A7C15)`.
+  `seed ^ (floor * 0x9E3779B97F4A7C15)` (`procgen::floor_seed`), kolejne próby
+  procgenu używają `floor_seed ^ (attempt * 0x9E3779B97F4A7C15)`. Walka ma
+  osobny strumień `seed ^ 0x9E3779B97F4A7C15`, a spawn
+  `GameRng::new(floor_seed ^ 0x5EED_5EED_5EED_5EED)` — akcje gracza nie zmieniają
+  ani spawnu, ani procgenu.
+- Spawn potworów: liczba `(3 + floor * 2).min(18)`, kafle `Floor`, nie na graczu,
+  nie na schodach, dystans Chebysheva od startu ≥ 10 (relaksowany tylko na
+  mikro-mapach), bez duplikatów. Piętro 1 losuje wyłącznie `rat`/`skeleton`
+  50/50; od piętra 2 cały katalog z równymi wagami.
 - Procgen: nieparzyste piętra BSP, parzyste cellular automata. Po generacji
   następuje jednoprzebiegowe łączenie komponentów L-korytarzami oraz walidacja:
   flood fill od gracza, dokładnie jedna `StairsDown`, minimum 25% podłogi,
@@ -61,10 +95,16 @@ HUD: paski HP/MP/XP, ekwipunek, 3 linie logu.
   (≥ 2 ortogonalnych sąsiadów, preferowane ≥ 3). `fallback_floor()` daje
   deterministyczny, walidowany pokój ze startem w środku i schodami w odległości
   ≥ 5. Vaulty przeniesione do M7.
+- FOV: `map::visible_tiles(map, origin, radius) -> Vec<bool>` jest czystą
+  funkcją (bez mutacji mapy), używaną zarówno przez `Map::compute_fov`, jak i
+  przez percepcję potworów. `compute_fov` jedynie kopiuje wynik do masek
+  `visible`/`explored`.
 - Kamera (`ui/map_view.rs`): okno o rozmiarze panelu wyśrodkowane na graczu,
   offset `clamp(0, mapa - widok)`; mapa mniejsza niż widok jest centrowana.
-  Glify: `#` ściana, `.` podłoga, `>` schody, `@` gracz; pamiętane, ale
-  niewidoczne kafle są przyciemnione (`theme::DIM`).
+  Glify: `#` ściana, `.` podłoga, `>` schody, `@` gracz, potwory własne glify
+  (`r`/`s`/`g`/`c`) z koloru contentu. Kolejność: kafel → potwór → gracz;
+  potwory rysowane tylko gdy `map.is_visible`, pamiętane kafle są przyciemnione
+  (`theme::DIM`).
 
 ## Struktura katalogów
 
@@ -90,8 +130,11 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
 
 - Wersja Rusta jest przypięta przez `rust-toolchain.toml` do **1.88.0**
   (komponenty `rustfmt` i `clippy`).
-- `[profile.test] opt-level = 1` w `Cargo.toml` utrzymuje sweep 1000 seedów
-  poniżej 10 s, zachowując debug-assertions.
+- `[profile.dev] opt-level = 1` w `Cargo.toml` obowiązuje dla `cargo run`:
+  `step` z wieloma potworami (FOV per potwór + A*) jest zbyt wolny przy
+  `opt-level = 0`; zostają debug-info i debug-assertions.
+- `[profile.test] opt-level = 1` w `Cargo.toml` (dziedziczy po `dev`) utrzymuje
+  sweep 1000 seedów poniżej 10 s, zachowując debug-assertions.
 - CI: `.github/workflows/ci.yml` uruchamia `cargo fmt --check`,
   `cargo clippy --all-targets -- -D warnings`, `cargo build` i `cargo test`
   przy push/PR do `main`.
@@ -100,7 +143,11 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
 
 - Klawisze: `hjkl`/strzałki + `yubn`, `.` czekaj, `g` podnieś, `i` ekwipunek,
   `>` schody, `Tab` sidebar (następna zakładka), `1`/`2`/`3` bezpośredni wybór
-  zakładki, `F1` debug, `?` pomoc, `q`/`Esc` wyjście.
+  zakładki, `F1` debug, `?` pomoc, `q`/`Esc` wyjście. Po śmierci działają
+  wyłącznie `r` (nowa próba na `seed + 1`, czysty log, zachowany `--debug`)
+  i `q`/`Esc`; ruch jest zablokowany.
+- Log (`ui/log.rs`) trzyma ostatnie 50 linii (HUD pokazuje 3) i jako jedyny
+  tłumaczy `Event` na polskie, kolorowe komunikaty. `sim` nie zawiera tekstów UI.
 - Proporcje layoutu liczy wyłącznie `src/ui/layout.rs::compute` — jedno źródło
   prawdy dla sidebara, mapy i HUD. Nie duplikuj tych clampów w widgetach.
 - Teksty UI mogą zawierać polskie znaki diakrytyczne (UTF-8, szerokość 1), ale

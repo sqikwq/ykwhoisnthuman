@@ -1,0 +1,49 @@
+# Monster catalogue. Colors are symbolic names resolved by the UI theme.
+
+[[monsters]]
+id = "rat"
+name = "Szczur"
+glyph = "r"
+hp = 4
+attack = 3
+defense = 0
+xp = 5
+flee_hp_percent = 25
+noise_radius = 4
+color = "rat"
+
+[[monsters]]
+id = "skeleton"
+name = "Szkielet"
+glyph = "s"
+hp = 10
+attack = 5
+defense = 2
+xp = 12
+flee_hp_percent = 0
+noise_radius = 3
+color = "skeleton"
+
+[[monsters]]
+id = "ghoul"
+name = "Ghul"
+glyph = "g"
+hp = 14
+attack = 6
+defense = 1
+xp = 18
+flee_hp_percent = 20
+noise_radius = 5
+color = "ghoul"
+
+[[monsters]]
+id = "cultist"
+name = "Kultysta"
+glyph = "c"
+hp = 8
+attack = 7
+defense = 0
+xp = 15
+flee_hp_percent = 35
+noise_radius = 4
+color = "cultist"

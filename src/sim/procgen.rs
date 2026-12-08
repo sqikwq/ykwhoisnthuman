@@ -66,7 +66,7 @@ pub struct GeneratedFloor {
 /// In debug builds, panics if all attempts fail validation. This is considered
 /// a programming error; the fallback below keeps release builds usable.
 pub fn generate(seed: u64, floor: u32) -> GeneratedFloor {
-    let floor_seed = seed ^ u64::from(floor).wrapping_mul(GOLDEN);
+    let floor_seed = floor_seed(seed, floor);
 
     for attempt in 0..MAX_ATTEMPTS {
         let attempt_seed = floor_seed ^ u64::from(attempt).wrapping_mul(GOLDEN);
@@ -82,6 +82,14 @@ pub fn generate(seed: u64, floor: u32) -> GeneratedFloor {
     );
 
     fallback_floor()
+}
+
+/// Derives the deterministic seed for `floor`.
+///
+/// Shared with monster spawning so that floor content is a pure function of
+/// the run seed and the floor number.
+pub fn floor_seed(seed: u64, floor: u32) -> u64 {
+    seed ^ u64::from(floor).wrapping_mul(GOLDEN)
 }
 
 /// Attempts one generation pass, returning `None` when validation fails.
@@ -168,7 +176,7 @@ fn select_stairs(
     let pool: Vec<Point> = walkable
         .iter()
         .copied()
-        .filter(|&point| point != start && chebyshev(start, point) >= min_distance)
+        .filter(|&point| point != start && start.chebyshev(point) >= min_distance)
         .collect();
 
     if pool.is_empty() {
@@ -184,11 +192,6 @@ fn walkable_neighbours(map: &Map, point: Point) -> u8 {
         .iter()
         .filter(|&&(dx, dy)| map.is_walkable(point.offset(dx, dy)))
         .count() as u8
-}
-
-/// Chebyshev distance between two points.
-fn chebyshev(a: Point, b: Point) -> i32 {
-    (a.x - b.x).abs().max((a.y - b.y).abs())
 }
 
 /// Rectangular BSP region.
@@ -676,7 +679,7 @@ mod tests {
                 let stairs = stairs_point(map);
 
                 assert!(
-                    chebyshev(generated.player_start, stairs) >= MIN_START_STAIRS_DISTANCE,
+                    generated.player_start.chebyshev(stairs) >= MIN_START_STAIRS_DISTANCE,
                     "seed {seed} floor {floor}: start {} is too close to stairs {stairs}",
                     generated.player_start
                 );
@@ -709,6 +712,6 @@ mod tests {
                 .count(),
             1
         );
-        assert!(chebyshev(generated.player_start, stairs) >= MIN_START_STAIRS_DISTANCE);
+        assert!(generated.player_start.chebyshev(stairs) >= MIN_START_STAIRS_DISTANCE);
     }
 }

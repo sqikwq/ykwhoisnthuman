@@ -27,6 +27,11 @@ impl Point {
             y: self.y + dy,
         }
     }
+
+    /// Chebyshev (king-move) distance to `other`.
+    pub fn chebyshev(self, other: Self) -> i32 {
+        (self.x - other.x).abs().max((self.y - other.y).abs())
+    }
 }
 
 impl fmt::Display for Point {

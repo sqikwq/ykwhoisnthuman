@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 
+use crate::sim::action::Action;
 use crate::sim::world::World;
-use crate::ui;
+use crate::ui::log::Log;
+use crate::ui::{self, theme};
 
 /// Rolling window used to estimate the redraw rate.
 const FPS_WINDOW: Duration = Duration::from_secs(1);
@@ -53,20 +55,18 @@ pub struct App {
     pub seed: u64,
     /// Whether the debug overlay is currently visible.
     pub show_debug: bool,
-    /// Mutable simulation state: map, player, floor, and turns.
+    /// Mutable simulation state: map, player, monsters, floor, and turns.
     pub world: World,
     /// Whether the event loop should keep running.
     pub running: bool,
     /// Currently selected sidebar tab.
     pub tab: SidebarTab,
-    /// Hero health as `(current, maximum)`.
-    pub hp: (u32, u32),
     /// Hero mana as `(current, maximum)`.
     pub mp: (u32, u32),
     /// Hero experience as `(current, maximum)`.
     pub xp: (u32, u32),
-    /// Recent log entries, oldest first.
-    pub log: Vec<String>,
+    /// Recent, already-translated log entries.
+    pub log: Log,
     /// Total number of frames drawn so far.
     pub frames: u64,
     /// Timestamps of recent draws, used to estimate the redraw rate.
@@ -82,15 +82,9 @@ impl App {
             world: World::new(seed),
             running: true,
             tab: SidebarTab::default(),
-            hp: (42, 50),
             mp: (18, 30),
             xp: (120, 200),
-            log: vec![
-                "Budzisz się w krypcie.".to_owned(),
-                "Światło drży na ścianach.".to_owned(),
-                "Szczur przemyka w mroku.".to_owned(),
-                "Północ: drzwi zamknięte.".to_owned(),
-            ],
+            log: initial_log(),
             frames: 0,
             frame_times: Vec::new(),
         }
@@ -108,6 +102,16 @@ impl App {
             return;
         }
 
+        // After death only a new attempt or quitting is meaningful.
+        if self.world.is_dead() {
+            match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => self.running = false,
+                KeyCode::Char('r') => self.restart(),
+                _ => {}
+            }
+            return;
+        }
+
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.running = false,
             KeyCode::Tab => self.tab = self.tab.next(),
@@ -115,39 +119,34 @@ impl App {
             KeyCode::Char('2') => self.tab = SidebarTab::Progress,
             KeyCode::Char('3') => self.tab = SidebarTab::Statuses,
             KeyCode::F(1) => self.show_debug = !self.show_debug,
-            KeyCode::Char('h') | KeyCode::Left => {
-                self.world.try_move(-1, 0);
-            }
-            KeyCode::Char('l') | KeyCode::Right => {
-                self.world.try_move(1, 0);
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.world.try_move(0, -1);
-            }
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.world.try_move(0, 1);
-            }
-            KeyCode::Char('y') => {
-                self.world.try_move(-1, -1);
-            }
-            KeyCode::Char('u') => {
-                self.world.try_move(1, -1);
-            }
-            KeyCode::Char('b') => {
-                self.world.try_move(-1, 1);
-            }
-            KeyCode::Char('n') => {
-                self.world.try_move(1, 1);
-            }
-            KeyCode::Char('.') | KeyCode::Char('5') => self.world.wait(),
-            KeyCode::Char('>') => {
-                if self.world.descend() {
-                    let level = self.world.floor;
-                    self.log.push(format!("Schodzisz na poziom {level}."));
-                }
-            }
+            KeyCode::Char('h') | KeyCode::Left => self.apply(Action::Move { dx: -1, dy: 0 }),
+            KeyCode::Char('l') | KeyCode::Right => self.apply(Action::Move { dx: 1, dy: 0 }),
+            KeyCode::Char('k') | KeyCode::Up => self.apply(Action::Move { dx: 0, dy: -1 }),
+            KeyCode::Char('j') | KeyCode::Down => self.apply(Action::Move { dx: 0, dy: 1 }),
+            KeyCode::Char('y') => self.apply(Action::Move { dx: -1, dy: -1 }),
+            KeyCode::Char('u') => self.apply(Action::Move { dx: 1, dy: -1 }),
+            KeyCode::Char('b') => self.apply(Action::Move { dx: -1, dy: 1 }),
+            KeyCode::Char('n') => self.apply(Action::Move { dx: 1, dy: 1 }),
+            KeyCode::Char('.') | KeyCode::Char('5') => self.apply(Action::Wait),
+            KeyCode::Char('>') => self.apply(Action::Descend),
             _ => {}
         }
+    }
+
+    /// Runs one simulation action and appends its events to the log.
+    fn apply(&mut self, action: Action) {
+        let events = self.world.step(action);
+
+        for event in &events {
+            self.log.push_event(event);
+        }
+    }
+
+    /// Starts a fresh run on the next seed, keeping UI preferences.
+    fn restart(&mut self) {
+        self.seed = self.seed.wrapping_add(1);
+        self.world = World::new(self.seed);
+        self.log = initial_log();
     }
 
     /// Records that a frame was drawn.
@@ -205,6 +204,18 @@ impl App {
     }
 }
 
+/// Builds the flavour lines shown at the start of every attempt.
+fn initial_log() -> Log {
+    let mut log = Log::new();
+
+    log.push("Budzisz się w krypcie.", theme::text());
+    log.push("Światło drży na ścianach.", theme::text());
+    log.push("Szczur przemyka w mroku.", theme::text());
+    log.push("Północ: drzwi zamknięte.", theme::text());
+
+    log
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +225,14 @@ mod tests {
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
+    fn log_texts(app: &App) -> Vec<&str> {
+        app.log
+            .lines()
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect()
+    }
+
     #[test]
     fn new_preserves_seed_and_debug() {
         let app = App::new(1234, true);
@@ -221,9 +240,9 @@ mod tests {
         assert_eq!(app.seed, 1234);
         assert!(app.show_debug);
         assert_eq!(app.world.turn, 0);
+        assert_eq!(app.world.player.hp, app.world.player.max_hp);
         assert!(app.running);
         assert_eq!(app.tab, SidebarTab::Skills);
-        assert_eq!(app.hp, (42, 50));
         assert_eq!(app.mp, (18, 30));
         assert_eq!(app.xp, (120, 200));
     }
@@ -310,7 +329,7 @@ mod tests {
     #[test]
     fn movement_keys_attempt_a_step() {
         let mut app = App::new(0, false);
-        let player = app.world.player;
+        let player = app.world.player.pos;
 
         // The player always starts connected to at least one other floor tile.
         let (key, dx, dy) = [
@@ -325,7 +344,7 @@ mod tests {
 
         app.handle_event(press(key));
 
-        assert_eq!(app.world.player, player.offset(dx, dy));
+        assert_eq!(app.world.player.pos, player.offset(dx, dy));
         assert_eq!(app.world.turn, 1);
     }
 
@@ -340,16 +359,14 @@ mod tests {
             .find(|&point| app.world.map.get(point) == Some(Tile::StairsDown))
             .expect("generated floor always has stairs");
 
-        app.world.player = stairs;
+        app.world.player.pos = stairs;
         app.handle_event(press(KeyCode::Char('>')));
 
         assert_eq!(app.world.floor, 2);
         assert!(
-            app.log
-                .iter()
-                .any(|entry| entry == "Schodzisz na poziom 2."),
+            log_texts(&app).contains(&"Schodzisz na poziom 2."),
             "log was: {:?}",
-            app.log
+            log_texts(&app)
         );
     }
 
@@ -364,5 +381,34 @@ mod tests {
 
         assert_eq!(app.world.floor, floor);
         assert_eq!(app.world.turn, turn);
+    }
+
+    #[test]
+    fn dying_disables_movement_and_restart_resets_the_run() {
+        use crate::sim::world::GameState;
+
+        let mut app = App::new(11, true);
+        app.world.player.hp = 0;
+        app.world.state = GameState::Dead { killer: "Kultysta" };
+        app.log.push("Giniesz z rąk: Kultysta.", theme::text());
+
+        let turn = app.world.turn;
+        app.handle_event(press(KeyCode::Char('h')));
+        assert_eq!(app.world.turn, turn);
+
+        app.handle_event(press(KeyCode::Char('r')));
+
+        assert_eq!(app.seed, 12);
+        assert_eq!(app.world.seed, 12);
+        assert_eq!(app.world.floor, 1);
+        assert_eq!(app.world.turn, 0);
+        assert_eq!(app.world.kills, 0);
+        assert_eq!(app.world.player.hp, app.world.player.max_hp);
+        assert!(!app.world.is_dead());
+        assert!(app.show_debug, "the --debug flag must survive a restart");
+        assert!(
+            !log_texts(&app).contains(&"Giniesz z rąk: Kultysta."),
+            "restart must clear the log"
+        );
     }
 }
