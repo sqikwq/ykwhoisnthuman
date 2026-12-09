@@ -1,5 +1,7 @@
 # Zasady dla agentów — ykwhoisnthuman
 
+Aktualny stan i plan na następną sesję: `HANDOFF.md`; bieżący etap: `roadmap.md`.
+
 Ten plik obowiązuje każdego agenta (i człowieka) pracującego w tym repozytorium.
 
 ## Obowiązkowa aktualizacja dokumentacji
@@ -184,7 +186,7 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
 
 - Klawisze: `hjkl`/strzałki + `yubn`, `.` czekaj, `g` podnieś, `i` ekwipunek,
   `>` schody, `Tab` sidebar (następna zakładka), `1`/`2`/`3` bezpośredni wybór
-  zakładki, `F1` debug, `?` pomoc, `q`/`Esc` wyjście. Po śmierci działają
+  zakładki, `F1` debug, `?` — ekran pomocy (planowane w M8), `q`/`Esc` wyjście. Po śmierci działają
   wyłącznie `r` (nowa próba na `seed + 1`, czysty log, zachowany `--debug`)
   i `q`/`Esc`; ruch jest zablokowany.
 - Overlay ekwipunku (`i`): nagłówek `Założone: B:… P:… A:… R:…` pokazuje

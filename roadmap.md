@@ -96,6 +96,7 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 - [ ] Auto-explore, travel, powtórzenie akcji
 - [ ] Animacje glifów, opcjonalny dźwięk
 - [ ] Tryb ASCII-only, paleta dla daltonistów
+- [ ] Ekran pomocy (?) z listą klawiszy i legendą glifów
 - [ ] Daily seed + tablica wyników
 - [ ] README, zrzuty ekranu, binarki release (Linux/macOS/Windows)
 
@@ -119,3 +120,4 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 | 2026-12-08 | M3 | Domknięcie: profile.dev opt-level=1, test death screena 100x30, pomiar step z 18 potworami. |
 | 2026-12-09 | M4 | Przedmioty i ekwipunek: content itemów + symulacja (sloty, mikstury/zwoje, używanie/equip/drop, identyfikacja), profil trwały (`profile.json`, `known_items`) przeżywający śmierć, save/load JSON v1 z atomowym zapisem, autosave po zmianie stanu, permadeath kasuje zapis, overlay ekwipunku `i` (nawigacja, `e`, `d`), HUD z założonym ekwipunkiem i sumami ataku/obrony, itemy na mapie w zasięgu FOV. |
 | 2026-12-09 | M4 | Poprawki po przeglądzie: widoczne wszystkie sloty w HUD i overlayu, walidacja hp przy load, compact save, poprawki opisów. |
+| 2026-12-09 | M4 | Dodano HANDOFF.md — pełny stan projektu dla nowej sesji. |
