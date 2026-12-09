@@ -39,10 +39,14 @@ Zmiana kodu bez aktualizacji obu plików = nieukończone zadanie.
 | Minimum | 100×30, poniżej czytelny komunikat |
 
 Sidebar: zakładki **Skille** / **Postęp od ostatniej próby** / **Statusy**.
-HUD: paski HP/MP/XP, ekwipunek, 3 linie logu; HP pochodzi z `world.player`,
-MP/XP są placeholderami do M4/M5. Gdy HUD ma ≥ 4 wiersze wewnątrz, dochodzi
-linia `Zabójstwa: N` (przy 100×30 zostają same paski). Po śmierci cały ekran
-zastępuje `ui/death_screen.rs`.
+HUD: paski HP/MP/XP (blok `Bohater`), ekwipunek, 3 linie logu; HP pochodzi
+z `world.player` i używa `max_hp_total()` (bonusy z amuletu), MP/XP są
+placeholderami do M5. Blok `Ekwipunek` ma maksymalnie 4 linie:
+`Atak A  Obrona D`, `B: broń  P: pancerz`, `A: akcesorium  R: pierścień`
+oraz `Zabójstwa: N` tylko gdy panel ma ≥ 4 wiersze wewnątrz. Sloty są
+przycinane po znakach UTF-8 z `…`, więc nic nie wychodzi poza panel
+(przy 100×30 nie ma linii `Zabójstwa`). Po śmierci cały ekran zastępuje
+`ui/death_screen.rs`.
 
 ## Architektura symulacji (sim)
 
@@ -58,11 +62,19 @@ zastępuje `ui/death_screen.rs`.
   `descend` istnieją tylko dla testów (`#[cfg(test)]`). `Move` w ścianę daje
   `Event::Blocked` bez zużycia tury; `Descend` poza schodami nic nie robi.
   Po śmierci `step` zwraca pusty wektor i nie zmienia tury.
-- `Action` (`sim/action.rs`) — `Move { dx, dy }`, `Wait`, `Descend`. UI mapuje
-  klawisze na akcje, symulacja nigdy nie widzi kodów klawiszy.
-- `Event` (`sim/event.rs`) — dane bez tekstu UI: `PlayerHit`, `MonsterHit`,
-  `MonsterKilled`, `PlayerDied`, `Descended`, `Blocked`. Polskie zdania i kolory
+- `Action` (`sim/action.rs`) — `Move { dx, dy }`, `Wait`, `Descend`, `Pickup`,
+  `Use(index)`, `Equip(index)`, `Drop(index)`. UI mapuje klawisze na akcje,
+  symulacja nigdy nie widzi kodów klawiszy.
+- `Event` (`sim/event.rs`) — dane bez tekstu UI: zdarzenia walki i ruchu
+  (`PlayerHit`, `MonsterHit`, `MonsterKilled`, `PlayerDied`, `Descended`,
+  `Blocked`) oraz przedmiotów (`ItemPicked`, `ItemUsed`, `ItemEquipped`,
+  `ItemDropped`, `ItemIdentified { id, real_name }`, `Healed`,
+  `InventoryFull`, `NothingHere`, `NoEffect`). Polskie zdania i kolory
   powstają wyłącznie w `ui/log.rs` i `ui/death_screen.rs`.
+- Identyfikacja: `World::display_name(id)` zwraca prawdziwą nazwę dla
+  przedmiotów w `world.identified` i dla całej broni/pancerza, a dla
+  niezidentyfikowanych mikstur/zwojów — deterministyczny `disguises` z seeda.
+  `identified` jest seedowane z profilu przez `World::new_known`.
 - Potwory (`sim/entity.rs`) mają `&'static MonsterTemplate` z contentu, `hp`,
   `AiState` (`Asleep`/`Patrol`/`Chase`/`Flee`/`Investigate`) i ostatni znany cel.
 - Walka (`sim/combat.rs`): `dmg = (attack - defense/2).max(1) + rng.range(-2, 3)`,
@@ -102,26 +114,30 @@ zastępuje `ui/death_screen.rs`.
 - Kamera (`ui/map_view.rs`): okno o rozmiarze panelu wyśrodkowane na graczu,
   offset `clamp(0, mapa - widok)`; mapa mniejsza niż widok jest centrowana.
   Glify: `#` ściana, `.` podłoga, `>` schody, `@` gracz, potwory własne glify
-  (`r`/`s`/`g`/`c`) z koloru contentu. Kolejność: kafel → potwór → gracz;
-  potwory rysowane tylko gdy `map.is_visible`, pamiętane kafle są przyciemnione
-  (`theme::DIM`).
+  (`r`/`s`/`g`/`c`) z koloru contentu, przedmioty własne glify z TOML i kolor
+  wg `ItemKind` (`theme::item_color`). Kolejność: kafel → przedmiot → potwór →
+  gracz; przedmioty i potwory rysowane tylko gdy `map.is_visible`, pamiętane
+  kafle są przyciemnione (`theme::DIM`).
 
 ## Struktura katalogów
 
 ```
 src/main.rs        // clap + pętla gry
+src/app.rs         // stan aplikacji, klawisze, autosave, restart
 src/sim/           // mapa, FOV, walka, AI, itemy, skille, procgen, rng
-src/ui/            // layout, map_view, sidebar, hud, log, theme
+src/ui/            // layout, map_view, sidebar, hud, log, theme, inventory
 src/content/       // dane w TOML
-src/meta/          // trwały profil gracza
-src/save.rs        // zapis/odczyt, migracje
+src/meta/          // profile.rs — trwały profil gracza
+src/save.rs        // zapis/odczyt JSON, migracje
 ```
 
 ## Komendy
 
 ```bash
-cargo run                     # uruchomienie
+cargo run                     # uruchomienie / wznowienie zapisu
 cargo run -- --seed 123       # deterministyczna próba
+cargo run -- --new            # ignoruje istniejący zapis
+cargo run -- --save-dir PATH  # nadpisuje katalog zapisu
 cargo run -- --debug          # overlay debug (F1)
 cargo build                   # kompilacja
 cargo test                    # testy
@@ -139,6 +155,31 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
   `cargo clippy --all-targets -- -D warnings`, `cargo build` i `cargo test`
   przy push/PR do `main`.
 
+## Zapis i profil (M4)
+
+- Katalog zapisu: `--save-dir` > `YKW_SAVE_DIR` > `XDG_DATA_HOME` >
+  `$HOME/.local/share` > `.`. Jawne nadpisania (`--save-dir`, `YKW_SAVE_DIR`)
+  są używane bez zmian; dopiero fallbacki doklejają podkatalog
+  `ykwhoisnthuman` (`XDG_DATA_HOME/ykwhoisnthuman`,
+  `$HOME/.local/share/ykwhoisnthuman`), a ostateczny fallback to bieżący
+  katalog `.`.
+- `save.json` to JSON z `SAVE_VERSION = 1`. DTO (`SaveGame`, `PlayerSave`,
+  `MapSave`, `MonsterSave`, `GroundSave`) trzymają owned stringi, bo symulacja
+  używa `&'static str`; `visible` nie jest zapisywane — po `load` FOV jest
+  liczone od nowa. `GameRng` serializuje stan `ChaCha8Rng`, więc losowość jest
+  ciągła po wznowieniu.
+- Zapis jest atomowy (`save.json.tmp` → rename, `create_dir_all`). Uszkodzony
+  JSON trafia do `save.corrupt-{timestamp}.json` (bez nadpisywania), a `load`
+  zwraca `Err`; `App::open` loguje ostrzeżenie i startuje nową próbę.
+- Zapisywana jest tylko żywa próba. Śmierć kasuje `save.json` (permadeath), ale
+  zostawia `profile.json`. Autosave następuje po akcji zmieniającej turę,
+  ekwipunek, equipment lub przedmioty na ziemi; błąd I/O jest logowany raz na
+  sesję („Nie udało się zapisać gry.”).
+- `profile.json` (`PROFILE_VERSION = 1`, `known_items`) jest niezależny od
+  próby: identyfikacja (`ItemIdentified { id, .. }`) dopisuje id i zapisuje
+  profil atomowo. `World::new_known(seed, &known_items)` przenosi wiedzę do
+  nowej próby. Profil rozrośnie się w M6.
+
 ## Konwencje
 
 - Klawisze: `hjkl`/strzałki + `yubn`, `.` czekaj, `g` podnieś, `i` ekwipunek,
@@ -146,6 +187,12 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
   zakładki, `F1` debug, `?` pomoc, `q`/`Esc` wyjście. Po śmierci działają
   wyłącznie `r` (nowa próba na `seed + 1`, czysty log, zachowany `--debug`)
   i `q`/`Esc`; ruch jest zablokowany.
+- Overlay ekwipunku (`i`): nagłówek `Założone: B:… P:… A:… R:…` pokazuje
+  założone przedmioty (przycinany do szerokości), a lista ma 20 slotów `a..t`.
+  `j`/`k` lub strzałki wybierają wiersz (clamp do liczby przedmiotów),
+  `e`/`Enter` używa mikstury/zwoju albo zakłada sprzęt, `d` wyrzuca,
+  `Esc`/`i` zamykają. Przy otwartym overlayu ruch, czekanie i schody są
+  zablokowane, a `q` nadal wychodzi z gry.
 - Log (`ui/log.rs`) trzyma ostatnie 50 linii (HUD pokazuje 3) i jako jedyny
   tłumaczy `Event` na polskie, kolorowe komunikaty. `sim` nie zawiera tekstów UI.
 - Proporcje layoutu liczy wyłącznie `src/ui/layout.rs::compute` — jedno źródło

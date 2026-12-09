@@ -7,6 +7,7 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
+use crate::content::Effect;
 use crate::sim::event::Event;
 use crate::ui::theme;
 
@@ -81,13 +82,13 @@ impl Log {
 
 /// Maps an event to its Polish text and color.
 fn describe(event: &Event) -> (String, Style) {
-    match *event {
+    match event {
         Event::PlayerHit {
             monster,
             damage,
             crit,
         } => {
-            let suffix = if crit { " (kryt!)" } else { "" };
+            let suffix = if *crit { " (kryt!)" } else { "" };
             (
                 format!("Uderzasz {monster} za {damage}{suffix}"),
                 Style::new().fg(theme::DELTA_POS),
@@ -112,6 +113,52 @@ fn describe(event: &Event) -> (String, Style) {
         ),
         Event::Blocked => (
             "Ściana blokuje drogę.".to_owned(),
+            Style::new().fg(theme::MUTED),
+        ),
+        Event::ItemPicked { display_name } => (
+            format!("Podnosisz {display_name}."),
+            Style::new().fg(theme::INFO),
+        ),
+        Event::ItemUsed {
+            display_name,
+            effect,
+        } => match effect {
+            Effect::MagicMapping => (
+                "Mapa zostaje odkryta.".to_owned(),
+                Style::new().fg(theme::INFO),
+            ),
+            Effect::Blink => (
+                "Migotasz w inne miejsce.".to_owned(),
+                Style::new().fg(theme::INFO),
+            ),
+            Effect::Heal(_) => (
+                format!("Używasz {display_name}."),
+                Style::new().fg(theme::INFO),
+            ),
+        },
+        Event::ItemEquipped { display_name, .. } => (
+            format!("Zakładasz {display_name}."),
+            Style::new().fg(theme::DELTA_POS),
+        ),
+        Event::ItemDropped { display_name } => (
+            format!("Upuszczasz {display_name}."),
+            Style::new().fg(theme::MUTED),
+        ),
+        Event::ItemIdentified { real_name, .. } => (
+            format!("Rozpoznajesz: {real_name}."),
+            Style::new().fg(theme::XP),
+        ),
+        Event::Healed { amount } => (
+            format!("Leczysz {amount} HP."),
+            Style::new().fg(theme::DELTA_POS),
+        ),
+        Event::InventoryFull => (
+            "Ekwipunek pełny.".to_owned(),
+            Style::new().fg(theme::DELTA_NEG),
+        ),
+        Event::NothingHere => ("Nic tu nie ma.".to_owned(), Style::new().fg(theme::MUTED)),
+        Event::NoEffect => (
+            "Nic się nie dzieje.".to_owned(),
             Style::new().fg(theme::MUTED),
         ),
     }

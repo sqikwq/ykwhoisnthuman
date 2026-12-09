@@ -1,10 +1,12 @@
 //! Monster instances and their AI state.
 
+use serde::{Deserialize, Serialize};
+
 use crate::content::MonsterTemplate;
 use crate::sim::point::Point;
 
 /// Behavioural state of a monster.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AiState {
     /// Unaware; wakes on sight or noise.
     Asleep,

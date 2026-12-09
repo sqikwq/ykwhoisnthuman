@@ -5,6 +5,8 @@
 //! `explored` for everything ever seen), which the UI later translates into
 //! glyphs and colors.
 
+use serde::{Deserialize, Serialize};
+
 use crate::sim::point::Point;
 
 /// Default dungeon width in tiles.
@@ -15,7 +17,7 @@ pub const MAP_HEIGHT: u16 = 60;
 pub const FOV_RADIUS: u8 = 8;
 
 /// A single dungeon tile.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Tile {
     /// Solid rock; blocks movement and light.
     Wall,
@@ -75,6 +77,36 @@ impl Map {
         &self.tiles
     }
 
+    /// Returns the exploration mask in row-major order.
+    pub fn explored(&self) -> &[bool] {
+        &self.explored
+    }
+
+    /// Rebuilds a map from saved tiles and exploration memory.
+    ///
+    /// The visible mask starts empty; callers recompute the FOV afterwards.
+    /// Returns `None` when the slice lengths do not match the dimensions.
+    pub(crate) fn from_parts(
+        width: u16,
+        height: u16,
+        tiles: Vec<Tile>,
+        explored: Vec<bool>,
+    ) -> Option<Self> {
+        let cells = usize::from(width) * usize::from(height);
+
+        if tiles.len() != cells || explored.len() != cells {
+            return None;
+        }
+
+        Some(Self {
+            width,
+            height,
+            tiles,
+            explored,
+            visible: vec![false; cells],
+        })
+    }
+
     /// Returns `true` when `p` lies inside the map.
     pub fn in_bounds(&self, p: Point) -> bool {
         if p.x < 0 || p.y < 0 {
@@ -131,6 +163,14 @@ impl Map {
     /// Returns `true` when `p` is currently lit by the player's FOV.
     pub fn is_visible(&self, p: Point) -> bool {
         self.index(p).is_some_and(|index| self.visible[index])
+    }
+
+    /// Marks every tile as explored without changing the visible mask.
+    ///
+    /// Used by the magic-mapping scroll: the whole layout becomes known, but
+    /// the current field of view still decides what is lit right now.
+    pub fn reveal_all(&mut self) {
+        self.explored.fill(true);
     }
 
     /// Returns `true` when `p` has ever been seen.

@@ -1,0 +1,136 @@
+# Item catalogue.
+#
+# `effect` is required for potions and scrolls and forbidden for weapons and
+# armour. Glyphs are single characters the map view draws on the floor.
+# `min_floor` excludes an item from shallower floors; `weight` is the relative
+# chance used by the item spawner.
+
+[[items]]
+id = "rusty_sword"
+name = "Rdzawy miecz"
+kind = "weapon"
+glyph = ')'
+attack = 1
+defense = 0
+max_hp = 0
+weight = 30
+min_floor = 1
+
+[[items]]
+id = "war_axe"
+name = "Topór wojenny"
+kind = "weapon"
+glyph = ')'
+attack = 3
+defense = 0
+max_hp = 0
+weight = 12
+min_floor = 2
+
+[[items]]
+id = "leather_armor"
+name = "Skórzany kaftan"
+kind = "armor"
+glyph = '['
+attack = 0
+defense = 1
+max_hp = 0
+weight = 25
+min_floor = 1
+
+[[items]]
+id = "chain_mail"
+name = "Kolczuga"
+kind = "armor"
+glyph = '['
+attack = 0
+defense = 3
+max_hp = 0
+weight = 10
+min_floor = 2
+
+[[items]]
+id = "ring_protection"
+name = "Pierścień ochrony"
+kind = "ring"
+glyph = '='
+attack = 0
+defense = 2
+max_hp = 0
+weight = 8
+min_floor = 2
+
+[[items]]
+id = "amulet_health"
+name = "Amulet zdrowia"
+kind = "accessory"
+glyph = '"'
+attack = 0
+defense = 0
+max_hp = 10
+weight = 8
+min_floor = 2
+
+[[items]]
+id = "potion_healing"
+name = "Mikstura leczenia"
+kind = "potion"
+glyph = '!'
+attack = 0
+defense = 0
+max_hp = 0
+effect = { heal = 15 }
+weight = 25
+min_floor = 1
+
+[[items]]
+id = "potion_vigor"
+name = "Mikstura wigoru"
+kind = "potion"
+glyph = '!'
+attack = 0
+defense = 0
+max_hp = 0
+effect = { heal = 30 }
+weight = 10
+min_floor = 2
+
+[[items]]
+id = "scroll_mapping"
+name = "Zwój mapowania"
+kind = "scroll"
+glyph = '?'
+attack = 0
+defense = 0
+max_hp = 0
+effect = "magic_mapping"
+weight = 12
+min_floor = 1
+
+[[items]]
+id = "scroll_blink"
+name = "Zwój migotania"
+kind = "scroll"
+glyph = '?'
+attack = 0
+defense = 0
+max_hp = 0
+effect = "blink"
+weight = 12
+min_floor = 2
+
+[appearances]
+potion_appearances = [
+    "mętna mikstura",
+    "błękitna mikstura",
+    "rubinowa mikstura",
+    "zielona mikstura",
+    "srebrna mikstura",
+    "czarna mikstura",
+]
+scroll_appearances = [
+    "zwój z okiem",
+    "zwój z kluczem",
+    "zwój z gwiazdą",
+    "zwój z wężem",
+]

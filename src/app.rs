@@ -9,7 +9,11 @@ use std::time::{Duration, Instant};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 
+use crate::content::{self, ItemKind};
+use crate::meta::{Profile, ProfileStore};
+use crate::save::SaveManager;
 use crate::sim::action::Action;
+use crate::sim::event::Event as SimEvent;
 use crate::sim::world::World;
 use crate::ui::log::Log;
 use crate::ui::{self, theme};
@@ -67,14 +71,30 @@ pub struct App {
     pub xp: (u32, u32),
     /// Recent, already-translated log entries.
     pub log: Log,
+    /// Whether the inventory overlay is open.
+    pub inventory_open: bool,
+    /// Selected inventory row while the overlay is open.
+    pub inventory_selected: usize,
     /// Total number of frames drawn so far.
     pub frames: u64,
     /// Timestamps of recent draws, used to estimate the redraw rate.
     frame_times: Vec<Instant>,
+    /// Run save manager; tests using [`App::new`] have no persistent store.
+    save: Option<SaveManager>,
+    /// Persistent profile store.
+    profile_store: Option<ProfileStore>,
+    /// Knowledge shared between runs.
+    profile: Profile,
+    /// Whether an I/O failure was already reported in this session.
+    save_error_logged: bool,
 }
 
 impl App {
-    /// Creates a new application with the given seed and debug flag.
+    /// Creates a new in-memory application with the given seed and debug flag.
+    ///
+    /// This constructor performs no I/O and does not touch the save directory,
+    /// which keeps unit tests isolated.
+    #[cfg(test)]
     pub fn new(seed: u64, debug: bool) -> Self {
         Self {
             seed,
@@ -85,9 +105,72 @@ impl App {
             mp: (18, 30),
             xp: (120, 200),
             log: initial_log(),
+            inventory_open: false,
+            inventory_selected: 0,
             frames: 0,
             frame_times: Vec::new(),
+            save: None,
+            profile_store: None,
+            profile: Profile::new(),
+            save_error_logged: false,
         }
+    }
+
+    /// Opens the application with persistent saves and the shared profile.
+    ///
+    /// Unless `fresh` is set, an existing save is resumed. A failed load logs a
+    /// warning and falls back to a new run instead of aborting the process.
+    pub fn open(seed: u64, debug: bool, save: &SaveManager, fresh: bool) -> anyhow::Result<Self> {
+        let profile_store = ProfileStore::new(save.dir().to_path_buf());
+        let profile = profile_store.load().unwrap_or_else(|_| Profile::new());
+
+        let mut warning = None;
+        let world = if fresh {
+            // `--new` drops the previous run so the next session cannot resume it.
+            let _ = save.delete();
+            World::new_known(seed, &profile.known_items)
+        } else {
+            match save.load() {
+                Ok(Some(world)) => world,
+                Ok(None) => World::new_known(seed, &profile.known_items),
+                Err(_) => {
+                    warning = Some("Nie udało się wczytać zapisu. Zaczynasz od nowa.");
+                    World::new_known(seed, &profile.known_items)
+                }
+            }
+        };
+
+        let mut log = initial_log();
+
+        if let Some(text) = warning {
+            log.push(text, ratatui::style::Style::new().fg(theme::DELTA_NEG));
+        }
+
+        let mut app = Self {
+            seed,
+            show_debug: debug,
+            world,
+            running: true,
+            tab: SidebarTab::default(),
+            mp: (18, 30),
+            xp: (120, 200),
+            log,
+            inventory_open: false,
+            inventory_selected: 0,
+            frames: 0,
+            frame_times: Vec::new(),
+            save: Some(save.clone()),
+            profile_store: Some(profile_store),
+            profile,
+            save_error_logged: false,
+        };
+
+        if fresh {
+            // Persist the fresh run immediately so a quick crash loses nothing.
+            app.autosave();
+        }
+
+        Ok(app)
     }
 
     /// Handles a single terminal event.
@@ -112,6 +195,22 @@ impl App {
             return;
         }
 
+        // The inventory overlay owns the keyboard while it is open; movement,
+        // waiting, and descending are all blocked.
+        if self.inventory_open {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('i') => self.inventory_open = false,
+                KeyCode::Char('q') => self.running = false,
+                KeyCode::F(1) => self.show_debug = !self.show_debug,
+                KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
+                KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
+                KeyCode::Char('e') | KeyCode::Enter => self.activate_selected(),
+                KeyCode::Char('d') => self.drop_selected(),
+                _ => {}
+            }
+            return;
+        }
+
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.running = false,
             KeyCode::Tab => self.tab = self.tab.next(),
@@ -119,6 +218,10 @@ impl App {
             KeyCode::Char('2') => self.tab = SidebarTab::Progress,
             KeyCode::Char('3') => self.tab = SidebarTab::Statuses,
             KeyCode::F(1) => self.show_debug = !self.show_debug,
+            KeyCode::Char('i') => {
+                self.inventory_open = true;
+                self.clamp_selection();
+            }
             KeyCode::Char('h') | KeyCode::Left => self.apply(Action::Move { dx: -1, dy: 0 }),
             KeyCode::Char('l') | KeyCode::Right => self.apply(Action::Move { dx: 1, dy: 0 }),
             KeyCode::Char('k') | KeyCode::Up => self.apply(Action::Move { dx: 0, dy: -1 }),
@@ -129,24 +232,156 @@ impl App {
             KeyCode::Char('n') => self.apply(Action::Move { dx: 1, dy: 1 }),
             KeyCode::Char('.') | KeyCode::Char('5') => self.apply(Action::Wait),
             KeyCode::Char('>') => self.apply(Action::Descend),
+            KeyCode::Char('g') => self.apply(Action::Pickup),
             _ => {}
         }
     }
 
-    /// Runs one simulation action and appends its events to the log.
+    /// Runs one simulation action, logs its events, and autosaves changes.
     fn apply(&mut self, action: Action) {
+        let before = (
+            self.world.turn,
+            self.world.player.inventory.len(),
+            self.world.ground.len(),
+            self.world.player.equipment,
+        );
         let events = self.world.step(action);
 
         for event in &events {
             self.log.push_event(event);
+
+            if let SimEvent::ItemIdentified { id, .. } = event
+                && self.profile.known_items.insert((*id).to_owned())
+            {
+                self.persist_profile();
+            }
+        }
+
+        if self.world.is_dead() {
+            // Permadeath: the run save goes away, the profile is kept.
+            self.delete_save();
+            self.inventory_open = false;
+            return;
+        }
+
+        let after = (
+            self.world.turn,
+            self.world.player.inventory.len(),
+            self.world.ground.len(),
+            self.world.player.equipment,
+        );
+
+        if after != before {
+            self.autosave();
         }
     }
 
-    /// Starts a fresh run on the next seed, keeping UI preferences.
+    /// Moves the inventory selection, clamping to the carried items.
+    fn move_selection(&mut self, delta: i32) {
+        let len = self.world.player.inventory.len();
+
+        if len == 0 {
+            self.inventory_selected = 0;
+            return;
+        }
+
+        let max = len - 1;
+        let current = self.inventory_selected.min(max);
+        self.inventory_selected = if delta > 0 {
+            (current + 1).min(max)
+        } else {
+            current.saturating_sub(1)
+        };
+    }
+
+    /// Keeps the selection inside the current inventory bounds.
+    fn clamp_selection(&mut self) {
+        let len = self.world.player.inventory.len();
+        self.inventory_selected = if len == 0 {
+            0
+        } else {
+            self.inventory_selected.min(len - 1)
+        };
+    }
+
+    /// Uses consumables and equips gear from the selected inventory row.
+    fn activate_selected(&mut self) {
+        let index = self.inventory_selected;
+        let Some(item) = self.world.player.inventory.get(index) else {
+            return;
+        };
+        let Some(template) = content::item(item.template_id) else {
+            return;
+        };
+
+        let action = match template.kind {
+            ItemKind::Potion | ItemKind::Scroll => Action::Use(index),
+            ItemKind::Weapon | ItemKind::Armor | ItemKind::Accessory | ItemKind::Ring => {
+                Action::Equip(index)
+            }
+        };
+
+        self.apply(action);
+        self.clamp_selection();
+    }
+
+    /// Drops the selected inventory row onto the floor.
+    fn drop_selected(&mut self) {
+        let index = self.inventory_selected;
+
+        if index >= self.world.player.inventory.len() {
+            return;
+        }
+
+        self.apply(Action::Drop(index));
+        self.clamp_selection();
+    }
+
+    /// Writes the current run, reporting an I/O failure at most once.
+    fn autosave(&mut self) {
+        let Some(result) = self.save.as_ref().map(|save| save.save(&self.world)) else {
+            return;
+        };
+
+        if result.is_err() && !self.save_error_logged {
+            self.save_error_logged = true;
+            self.log.push(
+                "Nie udało się zapisać gry.",
+                ratatui::style::Style::new().fg(theme::DELTA_NEG),
+            );
+        }
+    }
+
+    /// Writes the shared profile after new identifications.
+    fn persist_profile(&mut self) {
+        let Some(store) = self.profile_store.clone() else {
+            return;
+        };
+
+        if store.save(&self.profile).is_err() && !self.save_error_logged {
+            self.save_error_logged = true;
+            self.log.push(
+                "Nie udało się zapisać gry.",
+                ratatui::style::Style::new().fg(theme::DELTA_NEG),
+            );
+        }
+    }
+
+    /// Deletes the run save without failing the game on I/O errors.
+    fn delete_save(&mut self) {
+        if let Some(save) = self.save.clone() {
+            let _ = save.delete();
+        }
+    }
+
+    /// Starts a fresh run on the next seed, keeping UI preferences and profile.
     fn restart(&mut self) {
         self.seed = self.seed.wrapping_add(1);
-        self.world = World::new(self.seed);
+        self.world = World::new_known(self.seed, &self.profile.known_items);
         self.log = initial_log();
+        self.inventory_open = false;
+        self.inventory_selected = 0;
+        self.autosave();
     }
 
     /// Records that a frame was drawn.
@@ -220,6 +455,12 @@ fn initial_log() -> Log {
 mod tests {
     use super::*;
     use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+
+    use crate::meta::ProfileStore;
+    use crate::save::SaveManager;
+    use crate::sim::item::InvItem;
+    use crate::sim::world::GameState;
+    use crate::test_util::TempDir;
 
     fn press(code: KeyCode) -> Event {
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
@@ -409,6 +650,219 @@ mod tests {
         assert!(
             !log_texts(&app).contains(&"Giniesz z rąk: Kultysta."),
             "restart must clear the log"
+        );
+    }
+
+    fn saved_world(turn: u64) -> World {
+        let mut world = World::new_known(5, &std::collections::BTreeSet::new());
+        world.turn = turn;
+        world
+    }
+
+    #[test]
+    fn open_resumes_an_existing_save() {
+        let dir = TempDir::new("app-resume");
+        let save = SaveManager::new(dir.path());
+        save.save(&saved_world(7)).expect("seed save");
+
+        let app = App::open(0, false, &save, false).expect("open succeeds");
+
+        assert_eq!(app.world.turn, 7);
+        assert_eq!(app.world.seed, 5);
+    }
+
+    #[test]
+    fn open_recovers_from_a_corrupt_save() {
+        let dir = TempDir::new("app-corrupt");
+        let save = SaveManager::new(dir.path());
+        std::fs::write(dir.path().join("save.json"), "{ not json").expect("write corrupt save");
+
+        let app = App::open(4, false, &save, false).expect("open still succeeds");
+
+        assert_eq!(app.world.turn, 0);
+        assert_eq!(app.world.seed, 4);
+        assert!(
+            log_texts(&app)
+                .iter()
+                .any(|line| line.contains("Nie udało się wczytać zapisu")),
+            "log was: {:?}",
+            log_texts(&app)
+        );
+    }
+
+    #[test]
+    fn open_fresh_ignores_the_previous_run() {
+        let dir = TempDir::new("app-fresh");
+        let save = SaveManager::new(dir.path());
+        save.save(&saved_world(7)).expect("seed save");
+
+        let app = App::open(3, false, &save, true).expect("open succeeds");
+
+        assert_eq!(app.world.turn, 0);
+        assert_eq!(app.world.seed, 3);
+
+        // The old run was replaced by the fresh autosave.
+        let stored = save.load().expect("load").expect("fresh save exists");
+        assert_eq!(stored.turn, 0);
+        assert_eq!(stored.seed, 3);
+    }
+
+    #[test]
+    fn every_step_autosaves_the_current_turn() {
+        let dir = TempDir::new("app-autosave");
+        let save = SaveManager::new(dir.path());
+        let mut app = App::open(9, false, &save, true).expect("open succeeds");
+
+        app.handle_event(press(KeyCode::Char('.')));
+
+        let stored = save.load().expect("load").expect("save exists");
+        assert_eq!(stored.turn, app.world.turn);
+        assert_eq!(stored.turn, 1);
+    }
+
+    #[test]
+    fn save_failures_are_logged_only_once() {
+        let dir = TempDir::new("app-save-error");
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, "not a directory").expect("create blocking file");
+        let save = SaveManager::new(&blocked);
+
+        let mut app = App::open(0, false, &save, true).expect("open still succeeds");
+        app.handle_event(press(KeyCode::Char('.')));
+        app.handle_event(press(KeyCode::Char('.')));
+
+        let warnings = log_texts(&app)
+            .iter()
+            .filter(|line| **line == "Nie udało się zapisać gry.")
+            .count();
+
+        assert_eq!(warnings, 1, "log was: {:?}", log_texts(&app));
+    }
+
+    #[test]
+    fn death_deletes_the_save_but_keeps_the_profile() {
+        let dir = TempDir::new("app-death");
+        let save = SaveManager::new(dir.path());
+        let profile_store = ProfileStore::new(dir.path());
+        let mut profile = crate::meta::Profile::new();
+        profile.known_items.insert("potion_healing".to_owned());
+        profile_store.save(&profile).expect("save profile");
+        save.save(&saved_world(3)).expect("seed save");
+
+        let mut app = App::open(0, false, &save, false).expect("open succeeds");
+        app.world.player.hp = 0;
+        app.world.state = GameState::Dead { killer: "Ghul" };
+        app.apply(Action::Wait);
+
+        assert!(!dir.path().join("save.json").exists());
+        let profile = profile_store.load().expect("profile loads");
+        assert!(profile.known_items.contains("potion_healing"));
+    }
+
+    #[test]
+    fn inventory_keys_equip_and_move_with_clamping() {
+        let mut app = App::new(4, false);
+        app.world.player.inventory = vec![
+            InvItem {
+                template_id: "potion_healing",
+            },
+            InvItem {
+                template_id: "rusty_sword",
+            },
+            InvItem {
+                template_id: "war_axe",
+            },
+        ];
+
+        app.handle_event(press(KeyCode::Char('i')));
+        assert!(app.inventory_open);
+
+        app.handle_event(press(KeyCode::Char('j')));
+        app.handle_event(press(KeyCode::Char('j')));
+        app.handle_event(press(KeyCode::Char('j')));
+        assert_eq!(app.inventory_selected, 2);
+
+        app.handle_event(press(KeyCode::Char('k')));
+        assert_eq!(app.inventory_selected, 1);
+
+        app.handle_event(press(KeyCode::Char('e')));
+        assert_eq!(app.world.player.equipment.weapon, Some("rusty_sword"));
+        assert_eq!(app.inventory_selected, 1);
+
+        app.handle_event(press(KeyCode::Char('i')));
+        assert!(!app.inventory_open);
+    }
+
+    #[test]
+    fn inventory_use_and_drop_actions() {
+        let mut app = App::new(4, false);
+        let ground_before = app.world.ground.len();
+        app.world.player.hp = 10;
+        app.world.player.inventory = vec![
+            InvItem {
+                template_id: "potion_healing",
+            },
+            InvItem {
+                template_id: "rusty_sword",
+            },
+        ];
+
+        app.handle_event(press(KeyCode::Char('i')));
+        app.handle_event(press(KeyCode::Char('e')));
+        assert_eq!(app.world.player.hp, 25);
+        assert_eq!(app.world.player.inventory.len(), 1);
+
+        app.handle_event(press(KeyCode::Char('d')));
+        assert!(app.world.player.inventory.is_empty());
+        assert_eq!(app.world.ground.len(), ground_before + 1);
+        assert_eq!(
+            app.world.ground.last().map(|item| item.template_id),
+            Some("rusty_sword")
+        );
+
+        app.handle_event(press(KeyCode::Esc));
+        assert!(!app.inventory_open);
+    }
+
+    #[test]
+    fn open_inventory_blocks_movement_and_waiting() {
+        let mut app = App::new(6, false);
+        let turn = app.world.turn;
+        let player = app.world.player.pos;
+
+        app.handle_event(press(KeyCode::Char('i')));
+        app.handle_event(press(KeyCode::Char('l')));
+        app.handle_event(press(KeyCode::Char('.')));
+
+        assert_eq!(app.world.turn, turn);
+        assert_eq!(app.world.player.pos, player);
+        assert!(app.inventory_open);
+    }
+
+    #[test]
+    fn identifications_reach_the_profile_and_survive_restart() {
+        let dir = TempDir::new("app-profile");
+        let save = SaveManager::new(dir.path());
+        let mut app = App::open(2, false, &save, true).expect("open succeeds");
+        app.world.player.hp = 10;
+        app.world.player.inventory.push(InvItem {
+            template_id: "potion_healing",
+        });
+
+        app.handle_event(press(KeyCode::Char('i')));
+        app.handle_event(press(KeyCode::Char('e')));
+
+        let profile = ProfileStore::new(dir.path()).load().expect("profile loads");
+        assert!(profile.known_items.contains("potion_healing"));
+
+        app.world.player.hp = 0;
+        app.world.state = GameState::Dead { killer: "Ghul" };
+        app.handle_event(press(KeyCode::Char('r')));
+
+        assert!(!app.world.is_dead());
+        assert_eq!(
+            app.world.display_name("potion_healing"),
+            "Mikstura leczenia"
         );
     }
 }

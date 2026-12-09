@@ -6,6 +6,8 @@
 
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::content::ItemKind;
+
 /// Application background.
 pub const BG: Color = Color::Rgb(10, 10, 14);
 /// Default foreground text.
@@ -44,6 +46,19 @@ pub const GHOUL: Color = Color::Rgb(134, 170, 108);
 /// Cultist glyph color.
 pub const CULTIST: Color = Color::Rgb(178, 112, 168);
 
+/// Weapon glyph color.
+pub const ITEM_WEAPON: Color = Color::Rgb(204, 148, 92);
+/// Armour glyph color.
+pub const ITEM_ARMOR: Color = Color::Rgb(132, 162, 204);
+/// Neck accessory glyph color.
+pub const ITEM_ACCESSORY: Color = Color::Rgb(184, 150, 212);
+/// Ring glyph color.
+pub const ITEM_RING: Color = Color::Rgb(222, 192, 104);
+/// Potion glyph color.
+pub const ITEM_POTION: Color = Color::Rgb(116, 200, 150);
+/// Scroll glyph color.
+pub const ITEM_SCROLL: Color = Color::Rgb(206, 196, 164);
+
 /// Maps a symbolic content color name to a palette entry.
 ///
 /// Unknown names fall back to the default foreground instead of panicking, so
@@ -55,6 +70,18 @@ pub fn monster_color(name: &str) -> Color {
         "ghoul" => GHOUL,
         "cultist" => CULTIST,
         _ => FG,
+    }
+}
+
+/// Maps an item kind to its map glyph color.
+pub const fn item_color(kind: ItemKind) -> Color {
+    match kind {
+        ItemKind::Weapon => ITEM_WEAPON,
+        ItemKind::Armor => ITEM_ARMOR,
+        ItemKind::Accessory => ITEM_ACCESSORY,
+        ItemKind::Ring => ITEM_RING,
+        ItemKind::Potion => ITEM_POTION,
+        ItemKind::Scroll => ITEM_SCROLL,
     }
 }
 

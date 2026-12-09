@@ -10,6 +10,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 
+use crate::content;
 use crate::sim::map::Tile;
 use crate::sim::point::Point;
 use crate::sim::world::World;
@@ -110,6 +111,29 @@ pub fn render(frame: &mut Frame, area: Rect, world: &World) {
                 style,
             );
         }
+    }
+
+    // Ground items sit above tiles and below monsters. Like monsters, they are
+    // drawn only while the player's current FOV lights their tile.
+    for item in &world.ground {
+        if !world.map.is_visible(item.pos) {
+            continue;
+        }
+
+        let Some(template) = content::item(item.template_id) else {
+            continue;
+        };
+
+        let item_x = origin_x + (item.pos.x - camera.offset_x);
+        let item_y = origin_y + (item.pos.y - camera.offset_y);
+
+        put_cell(
+            buffer,
+            item_x,
+            item_y,
+            &template.glyph,
+            Style::new().fg(theme::item_color(template.kind)),
+        );
     }
 
     // Monsters sit above tiles but below the player. Only monsters in the
@@ -350,6 +374,46 @@ mod tests {
         assert!(
             !map.contains('g'),
             "hidden ghoul glyph must not be drawn: {map:?}"
+        );
+    }
+
+    #[test]
+    fn ground_items_are_drawn_only_in_the_fov() {
+        let mut app = App::new(42, false);
+        app.world.monsters.clear();
+        app.world.ground.clear();
+
+        let player = app.world.player.pos;
+        let visible = (0..9)
+            .flat_map(|dy| (0..9).map(move |dx| player.offset(dx - 4, dy - 4)))
+            .find(|&point| {
+                point != player
+                    && app.world.map.is_visible(point)
+                    && app.world.map.is_walkable(point)
+            })
+            .expect("the player has a visible neighbour");
+        let hidden = (0..i32::from(app.world.map.height()))
+            .flat_map(|y| (0..i32::from(app.world.map.width())).map(move |x| Point::new(x, y)))
+            .find(|&point| app.world.map.is_walkable(point) && !app.world.map.is_visible(point))
+            .expect("an invisible walkable tile exists");
+
+        app.world.ground = vec![
+            crate::sim::item::GroundItem {
+                pos: visible,
+                template_id: "war_axe",
+            },
+            crate::sim::item::GroundItem {
+                pos: hidden,
+                template_id: "potion_healing",
+            },
+        ];
+
+        let map = draw_map_rows(&app);
+
+        assert!(map.contains(')'), "visible axe glyph missing: {map:?}");
+        assert!(
+            !map.contains('!'),
+            "hidden potion glyph must not be drawn: {map:?}"
         );
     }
 }

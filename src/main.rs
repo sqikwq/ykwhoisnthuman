@@ -8,6 +8,8 @@ mod content;
 mod meta;
 mod save;
 mod sim;
+#[cfg(test)]
+mod test_util;
 mod ui;
 
 use clap::Parser;
@@ -27,6 +29,14 @@ struct Cli {
     /// Enable the debug overlay.
     #[arg(long)]
     debug: bool,
+
+    /// Ignore any existing save and start a new run.
+    #[arg(long = "new")]
+    fresh: bool,
+
+    /// Override the save directory (defaults to the platform data directory).
+    #[arg(long, value_name = "PATH")]
+    save_dir: Option<std::path::PathBuf>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -39,7 +49,9 @@ fn main() -> anyhow::Result<()> {
     let terminal = ratatui::try_init()?;
     let _guard = ui::terminal::TerminalGuard::new();
 
-    let app = app::App::new(cli.seed, cli.debug);
+    let save_dir = cli.save_dir.unwrap_or_else(save::SaveManager::default_dir);
+    let save = save::SaveManager::new(save_dir);
+    let app = app::App::open(cli.seed, cli.debug, &save, cli.fresh)?;
     app.run(terminal)?;
 
     Ok(())

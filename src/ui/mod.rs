@@ -5,6 +5,7 @@
 
 pub mod death_screen;
 pub mod hud;
+pub mod inventory;
 pub mod layout;
 pub mod log;
 pub mod map_view;
@@ -43,6 +44,10 @@ pub fn render(frame: &mut Frame, app: &App) {
     map_view::render(frame, layout.map, &app.world);
     hud::render(frame, layout.hud, app);
 
+    if app.inventory_open {
+        inventory::render(frame, area, app);
+    }
+
     if app.show_debug {
         render_debug_overlay(frame, area, app);
     }
@@ -73,7 +78,7 @@ fn render_too_small(frame: &mut Frame, area: Rect) {
 
 fn render_debug_overlay(frame: &mut Frame, area: Rect, app: &App) {
     let width = area.width.min(46);
-    let height = area.height.min(11);
+    let height = area.height.min(12);
     let overlay = area.centered(Constraint::Length(width), Constraint::Length(height));
 
     frame.render_widget(Clear, overlay);
@@ -87,6 +92,11 @@ fn render_debug_overlay(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(format!("pos: {}", app.world.player.pos)),
         Line::from(format!("pietro: {}", app.world.floor)),
         Line::from(format!("potwory: {}", app.world.monsters.len())),
+        Line::from(format!(
+            "ekwipunek: {}/{}",
+            app.world.player.inventory.len(),
+            crate::sim::world::INVENTORY_MAX
+        )),
         Line::from(format!(
             "stan: {}",
             if app.world.is_dead() {
@@ -109,6 +119,24 @@ fn render_debug_overlay(frame: &mut Frame, area: Rect, app: &App) {
 /// Titles are padded with one space on each side when they fit the narrowest
 /// panel (the sidebar at 100 columns); longer titles are left as-is so they are
 /// not truncated.
+/// Truncates `text` to at most `width` characters (UTF-8 scalar values).
+///
+/// Overlong text loses its last character to an ellipsis so callers never
+/// overflow a panel; an empty width yields an empty string.
+pub(crate) fn fit_text(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+
+    if text.chars().count() <= width {
+        return text.to_owned();
+    }
+
+    let mut fitted: String = text.chars().take(width - 1).collect();
+    fitted.push('…');
+    fitted
+}
+
 pub(crate) fn panel(title: &str) -> Block<'static> {
     const NARROWEST_TITLE_WIDTH: usize = 20;
 

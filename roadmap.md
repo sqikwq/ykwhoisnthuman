@@ -7,7 +7,7 @@ Terminalowy roguelike (Rust + ratatui + crossterm, setting: mroczne fantasy / lo
 > Nie usuwaj ukończonych pozycji — roadmapa jest też historią projektu.
 > Zaktualizuj też pole **Aktualny etap**.
 
-**Aktualny etap:** M4 — Przedmioty i ekwipunek
+**Aktualny etap:** M5 — Skille i perki
 
 ---
 
@@ -54,12 +54,12 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 
 **Kryterium akceptacji:** pełna pętla walki bez crashy, log pokazuje wszystkie zdarzenia.
 
-## M4 — Przedmioty i ekwipunek
-- [ ] Sloty: broń, pancerz, akcesorium, pierścień
-- [ ] Mikstury i zwoje, identyfikacja
-- [ ] Podnoszenie (`g`), ekwipunek (`i`), użycie, wyrzucanie
-- [ ] Ekwipunek widoczny w dolnym HUD
-- [ ] Save/load stanu gry (atomowy zapis po turze)
+## M4 — Przedmioty i ekwipunek (2026-12-09)
+- [x] Sloty: broń, pancerz, akcesorium, pierścień
+- [x] Mikstury i zwoje, identyfikacja
+- [x] Podnoszenie (`g`), ekwipunek (`i`), użycie, wyrzucanie
+- [x] Ekwipunek widoczny w dolnym HUD
+- [x] Save/load stanu gry (atomowy zapis po turze)
 
 **Kryterium akceptacji:** ekwipunek przetrwa save/load, identyfikacja działa między próbami.
 
@@ -68,6 +68,7 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 - [ ] Lewy panel: poziomy, paski postępu, aktywne statusy
 - [ ] Perki odblokowywane na progach poziomów
 - [ ] Efekty statusowe (krwawienie, otrucie, buffy)
+- [ ] Zdejmowanie sprzętu (`Action::Unequip`) + klawisz w overlayu
 
 **Kryterium akceptacji:** użycie skilla zwiększa jego XP i poziom, panel odzwierciedla stan w czasie rzeczywistym.
 
@@ -116,3 +117,5 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 | 2026-12-05 | M2 | Poprawki po przeglądzie: dystans start-schody >= 5, start na otwartym kaflu, poprawny fallback, usunięty allow(dead_code). Zależności noise/pathfinding pozostają zarezerwowane (M3/M7). |
 | 2026-12-08 | M3 | Walka i AI: content potworów w `src/content/monsters.toml` (+ `toml`), model `Action`/`Event`/`Monster`/`Player`, deterministyczna formuła obrażeń z 10% krytem, bump-atak, śmierć i restart (`r`), spawn niezależnym RNG (3+2/piętro, limit 18, dystans >= 10), AI Asleep/Patrol/Chase/Flee/Investigate z czystym FOV i A*, kolorowy log 50 linii, ekran śmierci, HUD z realnym HP i licznikiem zabójstw; 83 testy, w tym sweep 1000 seedów spawnu na piętrach 1–3. |
 | 2026-12-08 | M3 | Domknięcie: profile.dev opt-level=1, test death screena 100x30, pomiar step z 18 potworami. |
+| 2026-12-09 | M4 | Przedmioty i ekwipunek: content itemów + symulacja (sloty, mikstury/zwoje, używanie/equip/drop, identyfikacja), profil trwały (`profile.json`, `known_items`) przeżywający śmierć, save/load JSON v1 z atomowym zapisem, autosave po zmianie stanu, permadeath kasuje zapis, overlay ekwipunku `i` (nawigacja, `e`, `d`), HUD z założonym ekwipunkiem i sumami ataku/obrony, itemy na mapie w zasięgu FOV. |
+| 2026-12-09 | M4 | Poprawki po przeglądzie: widoczne wszystkie sloty w HUD i overlayu, walidacja hp przy load, compact save, poprawki opisów. |

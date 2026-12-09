@@ -6,8 +6,13 @@
 
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use serde::{Deserialize, Serialize};
 
-/// Seeded generator shared by procgen and (later) combat.
+/// Seeded generator shared by procgen and combat.
+///
+/// The internal `ChaCha8Rng` state is serialized with the save game so a loaded
+/// run continues the exact same random stream.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameRng {
     rng: ChaCha8Rng,
 }

@@ -16,4 +16,12 @@ pub enum Action {
     Wait,
     /// Descend when standing on downstairs.
     Descend,
+    /// Pick up the item under the player.
+    Pickup,
+    /// Use the inventory item at the given index.
+    Use(usize),
+    /// Equip the inventory item at the given index.
+    Equip(usize),
+    /// Drop the inventory item at the given index.
+    Drop(usize),
 }

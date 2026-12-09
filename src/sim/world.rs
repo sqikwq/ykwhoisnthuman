@@ -5,16 +5,20 @@
 //! then takes exactly one AI action in `Vec` order. Blocked moves and descend
 //! attempts off the stairs consume nothing.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::content;
 use crate::sim::action::Action;
 use crate::sim::ai::{self, AiContext, Decision};
 use crate::sim::combat;
 use crate::sim::entity::Monster;
 use crate::sim::event::Event;
+use crate::sim::item::{Equipment, GroundItem, InvItem};
 use crate::sim::map::{FOV_RADIUS, Map, Tile};
 use crate::sim::point::Point;
 use crate::sim::procgen;
 use crate::sim::rng::GameRng;
+use crate::sim::spawn;
 
 /// The player's starting and maximum hit points.
 const PLAYER_MAX_HP: i32 = 50;
@@ -22,10 +26,14 @@ const PLAYER_MAX_HP: i32 = 50;
 const PLAYER_ATTACK: i32 = 7;
 /// The player's defense rating.
 const PLAYER_DEFENSE: i32 = 2;
+/// Maximum number of items the player may carry.
+pub const INVENTORY_MAX: usize = 20;
 /// Salt for the independent combat RNG stream.
 const COMBAT_SEED_SALT: u64 = 0x9E37_79B9_7F4A_7C15;
 /// Salt for the independent monster-spawn RNG stream.
 const SPAWN_SEED_SALT: u64 = 0x5EED_5EED_5EED_5EED;
+/// Salt for the deterministic potion/scroll disguise assignment.
+const DISGUISE_SEED_SALT: u64 = 0xD15C_0D15_C0DE_5EED;
 /// Base number of monsters on floor one.
 const SPAWN_BASE: u32 = 3;
 /// Extra monsters per floor beyond the first.
@@ -36,18 +44,54 @@ const SPAWN_MAX: u32 = 18;
 const SPAWN_MIN_DISTANCE: i32 = 10;
 
 /// Player state on the current floor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Player {
     /// Current position on the floor.
     pub pos: Point,
     /// Current hit points.
     pub hp: i32,
-    /// Maximum hit points.
+    /// Base maximum hit points, before equipment bonuses.
     pub max_hp: i32,
-    /// Attack rating used by the damage formula.
+    /// Base attack rating, before equipment bonuses.
     pub attack: i32,
-    /// Defense rating used by the damage formula.
+    /// Base defense rating, before equipment bonuses.
     pub defense: i32,
+    /// Carried items, capped at [`INVENTORY_MAX`].
+    pub inventory: Vec<InvItem>,
+    /// Currently worn equipment.
+    pub equipment: Equipment,
+}
+
+impl Player {
+    /// Attack rating including equipment bonuses.
+    pub fn attack_total(&self) -> i32 {
+        self.attack + self.equipment_bonus(|item| item.attack)
+    }
+
+    /// Defense rating including equipment bonuses.
+    pub fn defense_total(&self) -> i32 {
+        self.defense + self.equipment_bonus(|item| item.defense)
+    }
+
+    /// Maximum hit points including equipment bonuses.
+    pub fn max_hp_total(&self) -> i32 {
+        self.max_hp + self.equipment_bonus(|item| item.max_hp)
+    }
+
+    /// Sums one template bonus across every worn slot.
+    fn equipment_bonus(&self, bonus: impl Fn(&content::ItemTemplate) -> i32) -> i32 {
+        [
+            self.equipment.weapon,
+            self.equipment.armor,
+            self.equipment.accessory,
+            self.equipment.ring,
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(content::item)
+        .map(bonus)
+        .sum()
+    }
 }
 
 /// Lifecycle state of a run.
@@ -70,6 +114,12 @@ pub struct World {
     pub player: Player,
     /// Living monsters on the current floor.
     pub monsters: Vec<Monster>,
+    /// Items lying on the current floor.
+    pub ground: Vec<GroundItem>,
+    /// Disguise shown for each unidentified potion/scroll template.
+    pub disguises: BTreeMap<&'static str, &'static str>,
+    /// Templates the player has identified during this run.
+    pub identified: BTreeSet<&'static str>,
     /// Current dungeon depth, starting at 1.
     pub floor: u32,
     /// Number of turns elapsed.
@@ -83,23 +133,44 @@ pub struct World {
     /// Whether the run is still going.
     pub state: GameState,
     /// Combat-only RNG stream, independent of procgen and spawns.
-    combat_rng: GameRng,
+    pub(crate) combat_rng: GameRng,
     /// Reusable FOV buffer for monster perception, sized to the map.
-    visibility_scratch: Vec<bool>,
+    pub(crate) visibility_scratch: Vec<bool>,
 }
 
 impl World {
-    /// Creates a world on floor 1 with a full-health player and spawned monsters.
+    /// Creates a world on floor 1 with no prior identifications.
+    #[cfg(test)]
     pub fn new(seed: u64) -> Self {
+        Self::new_known(seed, &BTreeSet::new())
+    }
+
+    /// Creates a world, seeding identification from a persistent profile.
+    ///
+    /// Ids in `known` that no longer exist in the content are ignored.
+    pub fn new_known(seed: u64, known: &BTreeSet<String>) -> Self {
         let generated = procgen::generate(seed, 1);
+        let disguises = build_disguises(seed);
+        let mut identified: BTreeSet<&'static str> = BTreeSet::new();
+
+        for id in known {
+            if let Some(template) = content::item(id) {
+                identified.insert(template.id.as_str());
+            }
+        }
+
         let player = Player {
             pos: generated.player_start,
             hp: PLAYER_MAX_HP,
             max_hp: PLAYER_MAX_HP,
             attack: PLAYER_ATTACK,
             defense: PLAYER_DEFENSE,
+            inventory: Vec::new(),
+            equipment: Equipment::default(),
         };
-        let monsters = spawn_monsters(seed, 1, &generated.map, player.pos);
+        let ground = spawn::spawn_items(seed, 1, &generated.map, generated.player_start);
+        let blocked: Vec<Point> = ground.iter().map(|item| item.pos).collect();
+        let monsters = spawn_monsters(seed, 1, &generated.map, generated.player_start, &blocked);
         let visibility_scratch =
             vec![false; usize::from(generated.map.width()) * usize::from(generated.map.height())];
 
@@ -107,6 +178,9 @@ impl World {
             map: generated.map,
             player,
             monsters,
+            ground,
+            disguises,
+            identified,
             floor: 1,
             turn: 0,
             seed,
@@ -158,6 +232,14 @@ impl World {
                     made_noise = true;
                 }
             }
+            Action::Pickup => turn_used = self.pickup(&mut events),
+            Action::Use(index) => turn_used = self.use_item(index, &mut events),
+            Action::Equip(index) => turn_used = self.equip_item(index, &mut events),
+            Action::Drop(index) => {
+                self.drop_item(index, &mut events);
+                // Dropping is free: no turn elapses and monsters stay put.
+                return events;
+            }
         }
 
         if !turn_used {
@@ -165,10 +247,192 @@ impl World {
         }
 
         self.turn += 1;
+        self.player.hp = self.player.hp.min(self.player.max_hp_total());
         self.map.compute_fov(self.player.pos, FOV_RADIUS);
         self.run_ai(made_noise, &mut events);
 
         events
+    }
+
+    /// Resolves the name the player currently perceives for `template_id`.
+    ///
+    /// Identified items always show their real name. Unidentified potions and
+    /// scrolls show their disguises; everything else is never disguised.
+    pub fn display_name(&self, template_id: &'static str) -> String {
+        if !self.identified.contains(template_id)
+            && let Some(appearance) = self.disguises.get(template_id)
+        {
+            return (*appearance).to_owned();
+        }
+
+        content::item(template_id)
+            .map(|template| template.name.clone())
+            .unwrap_or_else(|| template_id.to_owned())
+    }
+
+    /// Picks up the item under the player, if the inventory has room.
+    ///
+    /// Returns `true` when a turn elapsed.
+    fn pickup(&mut self, events: &mut Vec<Event>) -> bool {
+        let Some(index) = self
+            .ground
+            .iter()
+            .position(|item| item.pos == self.player.pos)
+        else {
+            events.push(Event::NothingHere);
+            return false;
+        };
+
+        if self.player.inventory.len() >= INVENTORY_MAX {
+            events.push(Event::InventoryFull);
+            return false;
+        }
+
+        let template_id = self.ground.remove(index).template_id;
+        let display_name = self.display_name(template_id);
+
+        self.player.inventory.push(InvItem { template_id });
+        events.push(Event::ItemPicked { display_name });
+
+        true
+    }
+
+    /// Equips the inventory item at `index`, swapping out anything worn there.
+    ///
+    /// Returns `true` when a turn elapsed.
+    fn equip_item(&mut self, index: usize, events: &mut Vec<Event>) -> bool {
+        let Some(&InvItem { template_id }) = self.player.inventory.get(index) else {
+            return false;
+        };
+        let Some(template) = content::item(template_id) else {
+            return false;
+        };
+        let Some(slot) = Equipment::slot_for(template.kind) else {
+            return false;
+        };
+
+        let display_name = self.display_name(template_id);
+        let previous = self.player.equipment.get(slot);
+        self.player.equipment.set(slot, Some(template_id));
+
+        if let Some(previous_id) = previous {
+            self.player.inventory[index] = InvItem {
+                template_id: previous_id,
+            };
+        } else {
+            self.player.inventory.remove(index);
+        }
+
+        self.player.hp = self.player.hp.min(self.player.max_hp_total());
+        events.push(Event::ItemEquipped { display_name, slot });
+
+        true
+    }
+
+    /// Uses the consumable at `index`.
+    ///
+    /// Returns `true` when a turn elapsed. A full-health heal is a no-op and
+    /// neither consumes the item nor marks it as identified.
+    fn use_item(&mut self, index: usize, events: &mut Vec<Event>) -> bool {
+        let Some(&InvItem { template_id }) = self.player.inventory.get(index) else {
+            return false;
+        };
+        let Some(template) = content::item(template_id) else {
+            return false;
+        };
+
+        if !matches!(
+            template.kind,
+            content::ItemKind::Potion | content::ItemKind::Scroll
+        ) {
+            return false;
+        }
+
+        let Some(effect) = template.effect else {
+            return false;
+        };
+
+        if let content::Effect::Heal(amount) = effect {
+            let max_hp = self.player.max_hp_total();
+
+            if self.player.hp >= max_hp {
+                events.push(Event::NoEffect);
+                return false;
+            }
+
+            let heal = i32::try_from(amount).unwrap_or(i32::MAX);
+            let healed = (max_hp - self.player.hp).min(heal);
+            let display_name = self.display_name(template_id);
+
+            events.push(Event::ItemUsed {
+                display_name,
+                effect,
+            });
+            self.player.hp += healed;
+            events.push(Event::Healed { amount: healed });
+        } else {
+            let display_name = self.display_name(template_id);
+
+            events.push(Event::ItemUsed {
+                display_name,
+                effect,
+            });
+
+            match effect {
+                content::Effect::MagicMapping => self.map.reveal_all(),
+                content::Effect::Blink => self.blink(),
+                content::Effect::Heal(_) => unreachable!(),
+            }
+        }
+
+        self.identified.insert(template_id);
+        events.push(Event::ItemIdentified {
+            id: template.id.as_str(),
+            real_name: template.name.clone(),
+        });
+        self.player.inventory.remove(index);
+
+        true
+    }
+
+    /// Drops the inventory item at `index` onto the player's tile.
+    ///
+    /// Dropping is free: it never consumes a turn or wakes monsters.
+    fn drop_item(&mut self, index: usize, events: &mut Vec<Event>) {
+        if index >= self.player.inventory.len() {
+            return;
+        }
+
+        let template_id = self.player.inventory.remove(index).template_id;
+        let display_name = self.display_name(template_id);
+
+        self.ground.push(GroundItem {
+            pos: self.player.pos,
+            template_id,
+        });
+        events.push(Event::ItemDropped { display_name });
+    }
+
+    /// Teleports the player to a random walkable tile.
+    fn blink(&mut self) {
+        let mut walkable = Vec::new();
+
+        for y in 0..i32::from(self.map.height()) {
+            for x in 0..i32::from(self.map.width()) {
+                let point = Point::new(x, y);
+
+                if self.map.is_walkable(point) {
+                    walkable.push(point);
+                }
+            }
+        }
+
+        if walkable.is_empty() {
+            return;
+        }
+
+        let index = self.combat_rng.range(0, walkable.len() as i32) as usize;
+        self.player.pos = walkable[index];
     }
 
     /// Moves the player by `(dx, dy)` through [`World::step`].
@@ -213,13 +477,22 @@ impl World {
         matches!(self.state, GameState::Dead { .. })
     }
 
-    /// Replaces the current floor with `floor` and spawns its monsters.
+    /// Replaces the current floor with `floor`, its items, and its monsters.
     fn load_floor(&mut self, floor: u32) {
         let generated = procgen::generate(self.seed, floor);
+        let ground = spawn::spawn_items(self.seed, floor, &generated.map, generated.player_start);
+        let blocked: Vec<Point> = ground.iter().map(|item| item.pos).collect();
 
         self.floor = floor;
         self.player.pos = generated.player_start;
-        self.monsters = spawn_monsters(self.seed, floor, &generated.map, generated.player_start);
+        self.monsters = spawn_monsters(
+            self.seed,
+            floor,
+            &generated.map,
+            generated.player_start,
+            &blocked,
+        );
+        self.ground = ground;
         self.visibility_scratch.resize(
             usize::from(generated.map.width()) * usize::from(generated.map.height()),
             false,
@@ -230,7 +503,7 @@ impl World {
     fn player_attacks(&mut self, index: usize, events: &mut Vec<Event>) {
         let (damage, crit) = combat::damage(
             &mut self.combat_rng,
-            self.player.attack,
+            self.player.attack_total(),
             self.monsters[index].template.defense,
         );
         let name = self.monsters[index].name();
@@ -295,7 +568,7 @@ impl World {
         let (damage, _crit) = combat::damage(
             &mut self.combat_rng,
             self.monsters[index].template.attack,
-            self.player.defense,
+            self.player.defense_total(),
         );
         let name = self.monsters[index].name();
 
@@ -316,7 +589,16 @@ impl World {
 }
 
 /// Builds the monsters for `floor` from an independent spawn RNG stream.
-fn spawn_monsters(seed: u64, floor: u32, map: &Map, player: Point) -> Vec<Monster> {
+///
+/// Tiles in `blocked` (ground items) are skipped so loot and monsters never
+/// share a starting tile.
+fn spawn_monsters(
+    seed: u64,
+    floor: u32,
+    map: &Map,
+    player: Point,
+    blocked: &[Point],
+) -> Vec<Monster> {
     let count = (SPAWN_BASE + floor * SPAWN_PER_FLOOR).min(SPAWN_MAX) as usize;
     let mut rng = GameRng::new(procgen::floor_seed(seed, floor) ^ SPAWN_SEED_SALT);
 
@@ -330,6 +612,7 @@ fn spawn_monsters(seed: u64, floor: u32, map: &Map, player: Point) -> Vec<Monste
             if !map.is_walkable(point)
                 || point == player
                 || map.get(point) == Some(Tile::StairsDown)
+                || blocked.contains(&point)
             {
                 continue;
             }
@@ -377,12 +660,71 @@ fn pick_template(rng: &mut GameRng, floor: u32) -> &'static content::MonsterTemp
     }
 }
 
+/// Assigns each potion and scroll template its run-wide disguise.
+///
+/// The appearance pools are shuffled with the run seed and handed out in
+/// alphabetical template order, so the same seed always produces the same
+/// disguises and different seeds usually differ.
+fn build_disguises(seed: u64) -> BTreeMap<&'static str, &'static str> {
+    let db = content::items();
+    let mut rng = GameRng::new(seed ^ DISGUISE_SEED_SALT);
+    let mut disguises = BTreeMap::new();
+
+    assign_disguises(
+        &mut rng,
+        &db.potion_appearances,
+        db.items
+            .iter()
+            .filter(|item| item.kind == content::ItemKind::Potion)
+            .map(|item| item.id.as_str()),
+        &mut disguises,
+    );
+    assign_disguises(
+        &mut rng,
+        &db.scroll_appearances,
+        db.items
+            .iter()
+            .filter(|item| item.kind == content::ItemKind::Scroll)
+            .map(|item| item.id.as_str()),
+        &mut disguises,
+    );
+
+    disguises
+}
+
+/// Shuffles `appearances` and assigns them to the sorted template ids.
+fn assign_disguises(
+    rng: &mut GameRng,
+    appearances: &'static [String],
+    ids: impl Iterator<Item = &'static str>,
+    disguises: &mut BTreeMap<&'static str, &'static str>,
+) {
+    let mut ids: Vec<&'static str> = ids.collect();
+    ids.sort_unstable();
+
+    let mut order: Vec<usize> = (0..appearances.len()).collect();
+    shuffle(rng, &mut order);
+
+    for (id, &appearance_index) in ids.iter().zip(order.iter()) {
+        disguises.insert(*id, appearances[appearance_index].as_str());
+    }
+}
+
+/// Fisher–Yates shuffle driven by [`GameRng`].
+fn shuffle<T>(rng: &mut GameRng, items: &mut [T]) {
+    for index in (1..items.len()).rev() {
+        let swap_with = rng.range(0, (index + 1) as i32) as usize;
+        items.swap(index, swap_with);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
 
     use crate::sim::entity::AiState;
+    use crate::sim::item::Slot;
 
     fn template(id: &str) -> &'static content::MonsterTemplate {
         content::monsters()
@@ -416,8 +758,13 @@ mod tests {
                 max_hp: PLAYER_MAX_HP,
                 attack: PLAYER_ATTACK,
                 defense: PLAYER_DEFENSE,
+                inventory: Vec::new(),
+                equipment: Equipment::default(),
             },
             monsters: Vec::new(),
+            ground: Vec::new(),
+            disguises: build_disguises(42),
+            identified: BTreeSet::new(),
             floor: 1,
             turn: 0,
             seed: 42,
@@ -448,6 +795,67 @@ mod tests {
 
     fn spawn_spec(floor: u32) -> usize {
         (SPAWN_BASE + floor * SPAWN_PER_FLOOR).min(SPAWN_MAX) as usize
+    }
+
+    fn item_template(id: &str) -> &'static content::ItemTemplate {
+        content::item(id).expect("item template exists")
+    }
+
+    fn assert_valid_ground(world: &World) {
+        let expected = spawn::item_count(world.floor) as usize;
+
+        assert_eq!(
+            world.ground.len(),
+            expected,
+            "seed {} floor {} spawned {} items",
+            world.seed,
+            world.floor,
+            world.ground.len()
+        );
+
+        let mut seen = HashSet::new();
+
+        for item in &world.ground {
+            assert!(
+                seen.insert(item.pos),
+                "seed {} floor {}: duplicate item at {}",
+                world.seed,
+                world.floor,
+                item.pos
+            );
+            assert_eq!(
+                world.map.get(item.pos),
+                Some(Tile::Floor),
+                "seed {} floor {}: item not on plain floor at {}",
+                world.seed,
+                world.floor,
+                item.pos
+            );
+            assert_ne!(item.pos, world.player.pos);
+            assert!(
+                item.pos.chebyshev(world.player.pos) >= 4,
+                "seed {} floor {}: item only {} away",
+                world.seed,
+                world.floor,
+                item.pos.chebyshev(world.player.pos)
+            );
+            assert!(
+                world.monster_at(item.pos).is_none(),
+                "seed {} floor {}: monster spawned on an item",
+                world.seed,
+                world.floor
+            );
+
+            let template = item_template(item.template_id);
+            assert!(
+                template.min_floor <= world.floor,
+                "seed {} floor {}: item `{}` requires floor {}",
+                world.seed,
+                world.floor,
+                template.id,
+                template.min_floor
+            );
+        }
     }
 
     fn assert_valid_spawn(world: &World) {
@@ -748,5 +1156,435 @@ mod tests {
                 assert_valid_spawn(&world);
             }
         }
+    }
+
+    #[test]
+    fn thousand_seeds_spawn_valid_items_on_three_floors() {
+        for seed in 0..1000 {
+            let mut world = World::new(seed);
+
+            assert_valid_ground(&world);
+
+            for floor in 2..=3 {
+                world.load_floor(floor);
+                assert_valid_ground(&world);
+            }
+        }
+    }
+
+    #[test]
+    fn floor_one_never_spawns_deep_items() {
+        let deep = ["war_axe", "chain_mail", "ring_protection", "amulet_health"];
+
+        for seed in 0..100 {
+            let world = World::new(seed);
+
+            for item in &world.ground {
+                assert!(
+                    !deep.contains(&item.template_id),
+                    "seed {seed}: floor one spawned `{}`",
+                    item.template_id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn item_spawn_is_deterministic_per_seed_and_floor() {
+        for seed in [0, 7, 42, 1234] {
+            let first = World::new(seed);
+            let second = World::new(seed);
+
+            assert_eq!(first.ground, second.ground);
+
+            let mut first = first;
+            let mut second = second;
+
+            for floor in 2..=3 {
+                first.load_floor(floor);
+                second.load_floor(floor);
+
+                assert_eq!(first.ground, second.ground);
+            }
+        }
+    }
+
+    #[test]
+    fn pickup_moves_a_ground_item_into_the_inventory() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.ground.push(GroundItem {
+            pos: world.player.pos,
+            template_id: "rusty_sword",
+        });
+
+        let events = world.step(Action::Pickup);
+
+        assert_eq!(world.turn, 1);
+        assert_eq!(world.player.inventory.len(), 1);
+        assert_eq!(world.player.inventory[0].template_id, "rusty_sword");
+        assert!(world.ground.is_empty());
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::ItemPicked { display_name } if display_name == "Rdzawy miecz"
+            )),
+            "events were {events:?}"
+        );
+    }
+
+    #[test]
+    fn pickup_without_a_ground_item_costs_nothing() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        let turn = world.turn;
+
+        let events = world.step(Action::Pickup);
+
+        assert_eq!(events, vec![Event::NothingHere]);
+        assert_eq!(world.turn, turn);
+        assert!(world.player.inventory.is_empty());
+    }
+
+    #[test]
+    fn pickup_into_a_full_inventory_reports_it() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+
+        for _ in 0..INVENTORY_MAX {
+            world.player.inventory.push(InvItem {
+                template_id: "rusty_sword",
+            });
+        }
+
+        world.ground.push(GroundItem {
+            pos: world.player.pos,
+            template_id: "potion_healing",
+        });
+        let turn = world.turn;
+
+        let events = world.step(Action::Pickup);
+
+        assert_eq!(events, vec![Event::InventoryFull]);
+        assert_eq!(world.turn, turn);
+        assert_eq!(world.player.inventory.len(), INVENTORY_MAX);
+        assert_eq!(world.ground.len(), 1);
+    }
+
+    #[test]
+    fn equipping_a_weapon_raises_the_attack_total() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        let base = world.player.attack_total();
+        world.player.inventory.push(InvItem {
+            template_id: "rusty_sword",
+        });
+
+        let events = world.step(Action::Equip(0));
+
+        assert_eq!(world.player.attack_total(), base + 1);
+        assert_eq!(world.turn, 1);
+        assert!(world.player.inventory.is_empty());
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::ItemEquipped { display_name, slot }
+                if display_name == "Rdzawy miecz" && *slot == Slot::Weapon
+        )));
+    }
+
+    #[test]
+    fn armor_ring_and_amulet_update_the_totals() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        let base_defense = world.player.defense_total();
+
+        world.player.inventory.push(InvItem {
+            template_id: "leather_armor",
+        });
+        world.step(Action::Equip(0));
+        assert_eq!(world.player.defense_total(), base_defense + 1);
+
+        world.player.inventory.push(InvItem {
+            template_id: "ring_protection",
+        });
+        world.step(Action::Equip(0));
+        assert_eq!(world.player.defense_total(), base_defense + 3);
+
+        world.player.inventory.push(InvItem {
+            template_id: "amulet_health",
+        });
+        world.step(Action::Equip(0));
+        assert_eq!(world.player.max_hp_total(), world.player.max_hp + 10);
+        assert!(world.player.hp <= world.player.max_hp_total());
+    }
+
+    #[test]
+    fn swapping_a_weapon_keeps_the_inventory_length() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world
+            .player
+            .equipment
+            .set(Slot::Weapon, Some("rusty_sword"));
+        world.player.inventory.push(InvItem {
+            template_id: "war_axe",
+        });
+        let length = world.player.inventory.len();
+
+        world.step(Action::Equip(0));
+
+        assert_eq!(world.player.inventory.len(), length);
+        assert_eq!(world.player.equipment.get(Slot::Weapon), Some("war_axe"));
+        assert_eq!(world.player.inventory[0].template_id, "rusty_sword");
+    }
+
+    #[test]
+    fn using_a_potion_heals_consumes_it_and_identifies_it() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.player.hp = 10;
+        world.player.inventory.push(InvItem {
+            template_id: "potion_healing",
+        });
+        let appearance = world.disguises["potion_healing"].to_owned();
+
+        assert_eq!(world.display_name("potion_healing"), appearance);
+
+        let events = world.step(Action::Use(0));
+
+        assert_eq!(world.player.hp, 25);
+        assert_eq!(world.turn, 1);
+        assert!(world.player.inventory.is_empty());
+        assert_eq!(
+            world.display_name("potion_healing"),
+            item_template("potion_healing").name
+        );
+
+        let used = events
+            .iter()
+            .position(|event| matches!(event, Event::ItemUsed { .. }))
+            .expect("ItemUsed event");
+        let identified = events
+            .iter()
+            .position(|event| matches!(event, Event::ItemIdentified { .. }))
+            .expect("ItemIdentified event");
+
+        assert!(used < identified, "events were {events:?}");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::ItemUsed { display_name, effect }
+                if *display_name == appearance && *effect == content::Effect::Heal(15)
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::ItemIdentified { id, real_name }
+                if *id == "potion_healing" && real_name == "Mikstura leczenia"
+        )));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Healed { amount } if *amount == 15))
+        );
+    }
+
+    #[test]
+    fn using_a_potion_at_full_health_has_no_effect() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.player.hp = world.player.max_hp_total();
+        world.player.inventory.push(InvItem {
+            template_id: "potion_healing",
+        });
+        let turn = world.turn;
+
+        let events = world.step(Action::Use(0));
+
+        assert_eq!(events, vec![Event::NoEffect]);
+        assert_eq!(world.turn, turn);
+        assert_eq!(world.player.inventory.len(), 1);
+        assert!(!world.identified.contains("potion_healing"));
+    }
+
+    #[test]
+    fn mapping_scroll_reveals_the_layout_without_changing_visibility() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.map.compute_fov(world.player.pos, FOV_RADIUS);
+        world.player.inventory.push(InvItem {
+            template_id: "scroll_mapping",
+        });
+
+        let visible_before: Vec<bool> = (0..i32::from(world.map.height()))
+            .flat_map(|y| (0..i32::from(world.map.width())).map(move |x| Point::new(x, y)))
+            .map(|point| world.map.is_visible(point))
+            .collect();
+
+        let events = world.step(Action::Use(0));
+
+        assert!(world.player.inventory.is_empty());
+        assert_eq!(world.turn, 1);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::ItemUsed { effect, .. } if *effect == content::Effect::MagicMapping))
+        );
+
+        let mut index = 0;
+
+        for y in 0..i32::from(world.map.height()) {
+            for x in 0..i32::from(world.map.width()) {
+                let point = Point::new(x, y);
+
+                assert!(world.map.is_explored(point), "{point} stayed unexplored");
+                assert_eq!(
+                    world.map.is_visible(point),
+                    visible_before[index],
+                    "visibility changed at {point}"
+                );
+                index += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn blink_scroll_teleports_to_a_walkable_tile() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.player.inventory.push(InvItem {
+            template_id: "scroll_blink",
+        });
+
+        world.step(Action::Use(0));
+
+        assert!(world.map.is_walkable(world.player.pos));
+        assert_eq!(world.turn, 1);
+        assert!(world.player.inventory.is_empty());
+    }
+
+    #[test]
+    fn display_name_hides_unidentified_consumables() {
+        let world = world_from_map(open_map(12), Point::new(2, 2));
+
+        assert_eq!(
+            world.display_name("potion_healing"),
+            world.disguises["potion_healing"]
+        );
+        assert_eq!(world.display_name("rusty_sword"), "Rdzawy miecz");
+        assert_eq!(
+            world.display_name("scroll_mapping"),
+            world.disguises["scroll_mapping"]
+        );
+    }
+
+    #[test]
+    fn new_known_starts_with_profile_identifications() {
+        let known: BTreeSet<String> = ["potion_healing".to_owned(), "not_an_item".to_owned()]
+            .into_iter()
+            .collect();
+
+        let world = World::new_known(5, &known);
+
+        assert_eq!(
+            world.display_name("potion_healing"),
+            item_template("potion_healing").name
+        );
+        assert_eq!(world.identified.len(), 1);
+        assert!(!world.disguises.is_empty());
+    }
+
+    #[test]
+    fn different_seeds_shuffle_the_disguises() {
+        let mut different = 0;
+        let total = 100;
+
+        for seed in 0..total {
+            if build_disguises(seed) != build_disguises(seed + 1000) {
+                different += 1;
+            }
+        }
+
+        assert!(
+            different * 100 >= total * 90,
+            "only {different} of {total} seed pairs differed"
+        );
+    }
+
+    #[test]
+    fn dropping_an_item_returns_it_to_the_floor_without_a_turn() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world
+            .monsters
+            .push(Monster::new(template("cultist"), Point::new(3, 2)));
+        world.player.inventory.push(InvItem {
+            template_id: "potion_healing",
+        });
+        let turn = world.turn;
+        let hp = world.player.hp;
+
+        let events = world.step(Action::Drop(0));
+
+        assert_eq!(world.turn, turn);
+        assert_eq!(world.player.hp, hp);
+        assert!(world.player.inventory.is_empty());
+        assert_eq!(world.ground.len(), 1);
+        assert_eq!(world.ground[0].pos, world.player.pos);
+        assert_eq!(world.ground[0].template_id, "potion_healing");
+        assert!(matches!(events.as_slice(), [Event::ItemDropped { .. }]));
+    }
+
+    #[test]
+    fn out_of_range_item_actions_do_not_panic() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        let turn = world.turn;
+
+        assert!(world.step(Action::Use(999)).is_empty());
+        assert!(world.step(Action::Equip(999)).is_empty());
+        assert!(world.step(Action::Drop(999)).is_empty());
+
+        assert_eq!(world.turn, turn);
+        assert!(world.player.inventory.is_empty());
+    }
+
+    fn player_hit_damage(weapon: Option<&'static str>) -> i32 {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.player.equipment.set(Slot::Weapon, weapon);
+
+        let mut skeleton = Monster::new(template("skeleton"), Point::new(3, 2));
+        skeleton.hp = 100;
+        world.monsters.push(skeleton);
+
+        let events = world.step(Action::Move { dx: 1, dy: 0 });
+
+        events
+            .iter()
+            .find_map(|event| match event {
+                Event::PlayerHit { damage, .. } => Some(*damage),
+                _ => None,
+            })
+            .expect("player hit event")
+    }
+
+    fn monster_hit_damage(armor: Option<&'static str>) -> i32 {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.player.equipment.set(Slot::Armor, armor);
+        world
+            .monsters
+            .push(Monster::new(template("cultist"), Point::new(3, 2)));
+
+        let events = world.step(Action::Wait);
+
+        events
+            .iter()
+            .find_map(|event| match event {
+                Event::MonsterHit { damage, .. } => Some(*damage),
+                _ => None,
+            })
+            .expect("monster hit event")
+    }
+
+    #[test]
+    fn attacks_use_equipment_totals() {
+        let plain = player_hit_damage(None);
+        let with_axe = player_hit_damage(Some("war_axe"));
+
+        assert_eq!(with_axe, plain + 3, "axe did not raise player damage");
+
+        let unarmored = monster_hit_damage(None);
+        let armored = monster_hit_damage(Some("chain_mail"));
+
+        assert!(
+            armored < unarmored,
+            "armor did not lower incoming damage: {unarmored} vs {armored}"
+        );
     }
 }

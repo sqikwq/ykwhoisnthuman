@@ -1,4 +1,8 @@
 //! Persistent player profile and meta-progression.
 //!
-//! TODO(M6): store the profile independently of a single run save.
-#![allow(dead_code)]
+//! The profile is stored independently of a single run save, so item
+//! identification survives death and restarts.
+
+pub mod profile;
+
+pub use profile::{Profile, ProfileStore};
