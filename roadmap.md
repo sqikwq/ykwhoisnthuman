@@ -7,7 +7,7 @@ Terminalowy roguelike (Rust + ratatui + crossterm, setting: mroczne fantasy / lo
 > Nie usuwaj ukończonych pozycji — roadmapa jest też historią projektu.
 > Zaktualizuj też pole **Aktualny etap**.
 
-**Aktualny etap:** M5 — Skille i perki
+**Aktualny etap:** M6 — Meta-progresja i raport próby
 
 ---
 
@@ -63,12 +63,12 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 
 **Kryterium akceptacji:** ekwipunek przetrwa save/load, identyfikacja działa między próbami.
 
-## M5 — Skille i perki
-- [ ] Wzrost umiejętności przez użycie (walka, magia, skradanie)
-- [ ] Lewy panel: poziomy, paski postępu, aktywne statusy
-- [ ] Perki odblokowywane na progach poziomów
-- [ ] Efekty statusowe (krwawienie, otrucie, buffy)
-- [ ] Zdejmowanie sprzętu (`Action::Unequip`) + klawisz w overlayu
+## M5 — Skille i perki (2026-12-10)
+- [x] Wzrost umiejętności przez użycie (walka, magia, skradanie)
+- [x] Lewy panel: poziomy, paski postępu, aktywne statusy
+- [x] Perki odblokowywane na progach poziomów
+- [x] Efekty statusowe (krwawienie, otrucie, buffy)
+- [x] Zdejmowanie sprzętu (`Action::Unequip`) + klawisz w overlayu
 
 **Kryterium akceptacji:** użycie skilla zwiększa jego XP i poziom, panel odzwierciedla stan w czasie rzeczywistym.
 
@@ -121,3 +121,4 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 | 2026-12-09 | M4 | Przedmioty i ekwipunek: content itemów + symulacja (sloty, mikstury/zwoje, używanie/equip/drop, identyfikacja), profil trwały (`profile.json`, `known_items`) przeżywający śmierć, save/load JSON v1 z atomowym zapisem, autosave po zmianie stanu, permadeath kasuje zapis, overlay ekwipunku `i` (nawigacja, `e`, `d`), HUD z założonym ekwipunkiem i sumami ataku/obrony, itemy na mapie w zasięgu FOV. |
 | 2026-12-09 | M4 | Poprawki po przeglądzie: widoczne wszystkie sloty w HUD i overlayu, walidacja hp przy load, compact save, poprawki opisów. |
 | 2026-12-09 | M4 | Dodano HANDOFF.md — pełny stan projektu dla nowej sesji. |
+| 2026-12-10 | M5 | Skille, perki i statusy: `sim/skills.rs` (5 umiejętności, XP 40/poziom, awans z przeniesieniem nadmiaru), `sim/status.rs` (krwawienie/otrucie/siła, odświeżanie bez stackowania), XP z akcji (Combat/Melee/Magic/Stealth/Dodge) bez RNG, kolejność `step` z tikiem statusów przed AI, śmierć od statusu (`Cause::Status`), content `skills.toml` + perki (informacyjne), `on_hit` potworów (szczur trucizna, ghul krwawienie), mikstura siły, `Action::Unequip` (darmowa), save v2 z migracją v1, panel umiejętności/statusów z realnych danych, HUD XP z `overall_progress`, klawisze `b/p/a/r` w overlayu, ekran śmierci z przyczyną; 202 testy. |

@@ -41,14 +41,18 @@ Zmiana kodu bez aktualizacji obu plików = nieukończone zadanie.
 | Minimum | 100×30, poniżej czytelny komunikat |
 
 Sidebar: zakładki **Skille** / **Postęp od ostatniej próby** / **Statusy**.
-HUD: paski HP/MP/XP (blok `Bohater`), ekwipunek, 3 linie logu; HP pochodzi
-z `world.player` i używa `max_hp_total()` (bonusy z amuletu), MP/XP są
-placeholderami do M5. Blok `Ekwipunek` ma maksymalnie 4 linie:
-`Atak A  Obrona D`, `B: broń  P: pancerz`, `A: akcesorium  R: pierścień`
+Zakładka Skille czyta z symulacji nazwy (z `content/skills.toml`), poziomy i paski
+postępu (`Skills::progress_percent`) oraz pokazuje odblokowane perki (nazwa +
+opis, przycinane). Statusy pochodzą z `world.player.statuses` (nazwa + liczba
+tur). Zakładka Postęp pozostaje placeholderem M6. HUD: paski HP/MP/XP (blok
+`Bohater`), ekwipunek, 3 linie logu; HP pochodzi z `world.player` i używa
+`max_hp_total()` (bonusy z amuletu), XP z `Skills::overall_progress()`, a MP jest
+placeholderem `(0,0)` do czasu systemu many. Blok `Ekwipunek` ma maksymalnie 4
+linie: `Atak A  Obrona D`, `B: broń  P: pancerz`, `A: akcesorium  R: pierścień`
 oraz `Zabójstwa: N` tylko gdy panel ma ≥ 4 wiersze wewnątrz. Sloty są
 przycinane po znakach UTF-8 z `…`, więc nic nie wychodzi poza panel
 (przy 100×30 nie ma linii `Zabójstwa`). Po śmierci cały ekran zastępuje
-`ui/death_screen.rs`.
+`ui/death_screen.rs`, który pokazuje przyczynę z `GameState::Dead { cause }`.
 
 ## Architektura symulacji (sim)
 
@@ -59,20 +63,39 @@ przycinane po znakach UTF-8 z `…`, więc nic nie wychodzi poza panel
   i `explored`; mapa ma **120×60** (`MAP_WIDTH`/`MAP_HEIGHT`), a FOV ma promień
   **8** (`FOV_RADIUS`) i używa rekurencyjnego shadowcastingu (8 oktantów).
 - `World` (`sim/world.rs`) — mapa + `Player` + `Vec<Monster>` + piętro + licznik tur
-  + seed + zabójstwa + XP + `GameState` (`Playing`/`Dead { killer }`). Stan zmienia
-  wyłącznie `World::step(Action) -> Vec<Event>`; wrappery `try_move`, `wait`,
-  `descend` istnieją tylko dla testów (`#[cfg(test)]`). `Move` w ścianę daje
+  + seed + zabójstwa + XP + umiejętności (`Skills`) + `GameState`
+  (`Playing`/`Dead { cause }`). Stan zmienia wyłącznie
+  `World::step(Action) -> Vec<Event>`; wrappery `try_move`, `wait`, `descend`
+  istnieją tylko dla testów (`#[cfg(test)]`). `Move` w ścianę daje
   `Event::Blocked` bez zużycia tury; `Descend` poza schodami nic nie robi.
   Po śmierci `step` zwraca pusty wektor i nie zmienia tury.
+  Kolejność `step`: martwy → pusto; rozwiąż akcję; brak tury → zwróć;
+  `turn += 1`, clamp HP, FOV; XP za akcję; tik statusów istniejących **przed**
+  akcją (nowo nałożone nie tikują); śmierć od statusu kończy turę bez AI;
+  AI potworów (może zabić). `Drop`/`Unequip` są darmowe (poza turą).
+- `Skills` (`sim/skills.rs`) — 5 umiejętności (`Combat`, `Melee`, `Dodge`,
+  `Stealth`, `Magic`) z kumulatywnym XP; poziom = `xp / 40 + 1`. XP bez RNG:
+  trafienie +2 Combat (+2 Melee z bronią), zabicie +5 Combat, mikstura/zwój +3
+  Magic, udany ruch z potworem w FOV 8 +1 Stealth, otrzymany cios +1 Dodge.
+  `Wait`/`Descend`/`Pickup`/`Equip`/`Drop`/`Unequip` bez XP. Awans emituje
+  `SkillRaised`; perki są informacyjne (bez bonusów).
+- `Status` (`sim/status.rs`) — `Bleed`/`Poison` zadają 1 HP/turę z pominięciem
+  obrony, `Strength` daje +2 do ataku. Jedna instancja na rodzaj; ponowne
+  nałożenie odświeża do `max(pozostało, nowe)`. Tik, wygaśnięcie i śmierć
+  emitują `StatusTicked`/`StatusExpired`/`PlayerDiedByStatus`. Potwory mogą
+  nakładać status przez `on_hit` (rzut `combat_rng`), a mikstura siły daje
+  `Strength` na 10 tur.
 - `Action` (`sim/action.rs`) — `Move { dx, dy }`, `Wait`, `Descend`, `Pickup`,
-  `Use(index)`, `Equip(index)`, `Drop(index)`. UI mapuje klawisze na akcje,
-  symulacja nigdy nie widzi kodów klawiszy.
+  `Use(index)`, `Equip(index)`, `Drop(index)`, `Unequip(Slot)`. UI mapuje
+  klawisze na akcje, symulacja nigdy nie widzi kodów klawiszy.
 - `Event` (`sim/event.rs`) — dane bez tekstu UI: zdarzenia walki i ruchu
-  (`PlayerHit`, `MonsterHit`, `MonsterKilled`, `PlayerDied`, `Descended`,
-  `Blocked`) oraz przedmiotów (`ItemPicked`, `ItemUsed`, `ItemEquipped`,
-  `ItemDropped`, `ItemIdentified { id, real_name }`, `Healed`,
-  `InventoryFull`, `NothingHere`, `NoEffect`). Polskie zdania i kolory
-  powstają wyłącznie w `ui/log.rs` i `ui/death_screen.rs`.
+  (`PlayerHit`, `MonsterHit`, `MonsterKilled`, `PlayerDied`,
+  `PlayerDiedByStatus`, `Descended`, `Blocked`) oraz przedmiotów (`ItemPicked`,
+  `ItemUsed`, `ItemEquipped`, `ItemDropped`, `ItemUnequipped`,
+  `ItemIdentified { id, real_name }`, `Healed`, `InventoryFull`, `NothingHere`,
+  `NoEffect`), a także postępu (`SkillRaised { skill, level }`,
+  `StatusApplied`, `StatusTicked`, `StatusExpired`). Polskie zdania i kolory
+  powstają wyłącznie w `ui/log.rs`, `ui/death_screen.rs` i `ui/sidebar.rs`.
 - Identyfikacja: `World::display_name(id)` zwraca prawdziwą nazwę dla
   przedmiotów w `world.identified` i dla całej broni/pancerza, a dla
   niezidentyfikowanych mikstur/zwojów — deterministyczny `disguises` z seeda.
@@ -126,9 +149,9 @@ przycinane po znakach UTF-8 z `…`, więc nic nie wychodzi poza panel
 ```
 src/main.rs        // clap + pętla gry
 src/app.rs         // stan aplikacji, klawisze, autosave, restart
-src/sim/           // mapa, FOV, walka, AI, itemy, skille, procgen, rng
+src/sim/           // mapa, FOV, walka, AI, itemy, skille, statusy, procgen, rng
 src/ui/            // layout, map_view, sidebar, hud, log, theme, inventory
-src/content/       // dane w TOML
+src/content/       // dane w TOML (potwory, itemy, umiejętności/perki)
 src/meta/          // profile.rs — trwały profil gracza
 src/save.rs        // zapis/odczyt JSON, migracje
 ```
@@ -157,7 +180,7 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
   `cargo clippy --all-targets -- -D warnings`, `cargo build` i `cargo test`
   przy push/PR do `main`.
 
-## Zapis i profil (M4)
+## Zapis i profil (M4/M5)
 
 - Katalog zapisu: `--save-dir` > `YKW_SAVE_DIR` > `XDG_DATA_HOME` >
   `$HOME/.local/share` > `.`. Jawne nadpisania (`--save-dir`, `YKW_SAVE_DIR`)
@@ -165,11 +188,16 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
   `ykwhoisnthuman` (`XDG_DATA_HOME/ykwhoisnthuman`,
   `$HOME/.local/share/ykwhoisnthuman`), a ostateczny fallback to bieżący
   katalog `.`.
-- `save.json` to JSON z `SAVE_VERSION = 1`. DTO (`SaveGame`, `PlayerSave`,
-  `MapSave`, `MonsterSave`, `GroundSave`) trzymają owned stringi, bo symulacja
-  używa `&'static str`; `visible` nie jest zapisywane — po `load` FOV jest
-  liczone od nowa. `GameRng` serializuje stan `ChaCha8Rng`, więc losowość jest
-  ciągła po wznowieniu.
+- `save.json` to JSON z `SAVE_VERSION = 2`. DTO (`SaveGame`, `PlayerSave`,
+  `MapSave`, `MonsterSave`, `GroundSave`, `StatusSave`) trzymają owned stringi,
+  bo symulacja używa `&'static str`; `visible` nie jest zapisywane — po `load`
+  FOV jest liczone od nowa. `GameRng` serializuje stan `ChaCha8Rng`, więc
+  losowość jest ciągła po wznowieniu. Umiejętności są w `BTreeMap<String,u32>`
+  (`skills`), statusy w `PlayerSave.statuses` (`kind` + `remaining`).
+- Migracje: dokumenty v1 (bez `skills`/`statuses`) ładują się z domyślnymi
+  wartościami (wszystkie umiejętności na poziomie 1, brak statusów); wersje
+  spoza `1..=2` są odrzucane. Statusy nie tikują przy `load` — tikają dopiero
+  w `step`, więc wczytanie nie podwaja obrażeń.
 - Zapis jest atomowy (`save.json.tmp` → rename, `create_dir_all`). Uszkodzony
   JSON trafia do `save.corrupt-{timestamp}.json` (bez nadpisywania), a `load`
   zwraca `Err`; `App::open` loguje ostrzeżenie i startuje nową próbę.
@@ -193,8 +221,15 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
   założone przedmioty (przycinany do szerokości), a lista ma 20 slotów `a..t`.
   `j`/`k` lub strzałki wybierają wiersz (clamp do liczby przedmiotów),
   `e`/`Enter` używa mikstury/zwoju albo zakłada sprzęt, `d` wyrzuca,
-  `Esc`/`i` zamykają. Przy otwartym overlayu ruch, czekanie i schody są
-  zablokowane, a `q` nadal wychodzi z gry.
+  `b`/`p`/`a`/`r` zdejmują broń/pancerz/akcesorium/pierścień (`Action::Unequip`,
+  darmowa), `Esc`/`i` zamykają. Przy otwartym overlayu ruch, czekanie i schody
+  są zablokowane, a `q` nadal wychodzi z gry.
+- Postęp umiejętności (`sim/skills.rs`) i statusy (`sim/status.rs`) są częścią
+  stanu symulacji i zapisu; wszelkie teksty (nazwy umiejętności, statusów,
+  przyczyn śmierci) powstają w UI z danych, nie w `sim`.
+- `content::skill(SkillId)` to jedyny wyjątek od zasady „content nie zna sim”:
+  `content` importuje lekki, czysty `SkillId` do wyszukiwania szablonów. Nie
+  przenosić tam logiki symulacji.
 - Log (`ui/log.rs`) trzyma ostatnie 50 linii (HUD pokazuje 3) i jako jedyny
   tłumaczy `Event` na polskie, kolorowe komunikaty. `sim` nie zawiera tekstów UI.
 - Proporcje layoutu liczy wyłącznie `src/ui/layout.rs::compute` — jedno źródło

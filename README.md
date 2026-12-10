@@ -4,9 +4,10 @@ Terminalowy roguelike w Rust (`ratatui` + `crossterm`), mroczne fantasy / loch.
 
 ## Status
 
-Ukończone etapy M0–M4: szkielet projektu, layout Preset A, mapa z FOV i kamerą,
-walka z AI oraz przedmioty i ekwipunek. Następny etap to M5 — skille i perki.
-Stan: 156 testów, CI zielone (`fmt`, `clippy -D warnings`, `build`, `test`).
+Ukończone etapy M0–M5: szkielet projektu, layout Preset A, mapa z FOV i kamerą,
+walka z AI, przedmioty i ekwipunek oraz umiejętności, perki i statusy. Następny
+etap to M6 — meta-progresja i raport próby.
+Stan: 202 testy, CI zielone (`fmt`, `clippy -D warnings`, `build`, `test`).
 
 ## Szybki start
 
@@ -26,6 +27,7 @@ cargo run -- --save-dir PATH  # nadpisuje katalog zapisu
 | `.` lub `5` | czekanie |
 | `g` | podniesienie przedmiotu |
 | `i` | ekwipunek (overlay) |
+| `b` / `p` / `a` / `r` | w overlayu: zdejmij broń/pancerz/akcesorium/pierścień |
 | `>` | schody |
 | `Tab`, `1` / `2` / `3` | zakładki sidebara |
 | `F1` | overlay debug |
