@@ -22,7 +22,7 @@ const LEVEL_WIDTH: usize = 6;
 
 /// Placeholder deltas since the previous run: `(text, positive)` (M6).
 const PROGRESS: [(&str, bool); 5] = [
-    ("+1 Walka wrecz", true),
+    ("+1 Walka wręcz", true),
     ("+5 HP maks.", true),
     ("+ Nowy wpis: Szczur", true),
     ("-2 Unik", false),

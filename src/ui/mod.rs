@@ -115,11 +115,6 @@ fn render_debug_overlay(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(paragraph, overlay);
 }
 
-/// Builds a bordered panel with an accent title.
-///
-/// Titles are padded with one space on each side when they fit the narrowest
-/// panel (the sidebar at 100 columns); longer titles are left as-is so they are
-/// not truncated.
 /// Truncates `text` to at most `width` characters (UTF-8 scalar values).
 ///
 /// Overlong text loses its last character to an ellipsis so callers never
@@ -163,6 +158,11 @@ pub(crate) fn turns_label(turns: u32) -> &'static str {
     }
 }
 
+/// Builds a bordered panel with an accent title.
+///
+/// Titles are padded with one space on each side when they fit the narrowest
+/// panel (the sidebar at 100 columns); longer titles are left as-is so they are
+/// not truncated.
 pub(crate) fn panel(title: &str) -> Block<'static> {
     const NARROWEST_TITLE_WIDTH: usize = 20;
 

@@ -19,10 +19,10 @@ zaczynaj pracę.
 |---|---|
 | Data | 2026-12-10 |
 | Branch | `laptop` |
-| Ostatni commit | `475d7c2` |
+| Ostatni commit | `774b074` |
 | Etapy ukończone | M0, M1, M2, M3, M4, M5 |
 | Następny etap | M6 — Meta-progresja i raport próby |
-| Testy | **202 passed**, 0 failed |
+| Testy | **207 passed**, 0 failed |
 | CI | zielone: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build`, `cargo test` |
 | Toolchain | Rust **1.88.0** (`rust-toolchain.toml`, komponenty `rustfmt`, `clippy`) |
 
@@ -223,7 +223,7 @@ cargo test
 
 | Sprawdzenie | Komenda | Oczekiwany wynik |
 |---|---|---|
-| Wszystkie testy | `cargo test` | **202 passed**, 0 failed |
+| Wszystkie testy | `cargo test` | **207 passed**, 0 failed |
 | Sweep 1000 seedów (mapy) | `cargo test thousand_seeds_are_connected_and_have_one_stairs` | ok |
 | Sweep 1000 seedów (potwory) | `cargo test thousand_seeds_spawn_valid_monsters_on_three_floors` | ok |
 | Sweep 1000 seedów (itemy) | `cargo test thousand_seeds_spawn_valid_items_on_three_floors` | ok |
@@ -236,4 +236,4 @@ cargo test
 | PTY smoke | ręcznie: `cargo run -- --seed 1 --new --save-dir /tmp/ykw-smoke`, zagraj turę, wyjdź `q` | terminal wraca do normalnego trybu, brak paniki |
 
 Uwaga: `cargo run` jest interaktywne (TUI) — agent nie uruchamia go w testach.
-Liczbę 202 weryfikuje sama komenda `cargo test`.
+Liczbę 207 weryfikuje sama komenda `cargo test`.

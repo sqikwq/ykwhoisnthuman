@@ -468,8 +468,10 @@ fn save_to_world(save: SaveGame) -> Result<World> {
         identified.insert(resolve_item(&id)?);
     }
 
-    // Skills and statuses are absent in v1 saves; unknown skill ids are ignored
-    // so an older save still loads after a content change.
+    // Skills and statuses are absent in v1 saves. The two loaders are
+    // intentionally asymmetric: skills are content data, so unknown ids are
+    // ignored for forward compatibility; statuses are simulation enums, so an
+    // unknown id means a corrupt save and is rejected below.
     let mut skills = Skills::new();
 
     for (id, xp) in &save.skills {

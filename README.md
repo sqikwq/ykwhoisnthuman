@@ -7,7 +7,7 @@ Terminalowy roguelike w Rust (`ratatui` + `crossterm`), mroczne fantasy / loch.
 Ukończone etapy M0–M5: szkielet projektu, layout Preset A, mapa z FOV i kamerą,
 walka z AI, przedmioty i ekwipunek oraz umiejętności, perki i statusy. Następny
 etap to M6 — meta-progresja i raport próby.
-Stan: 202 testy, CI zielone (`fmt`, `clippy -D warnings`, `build`, `test`).
+Stan: 207 testów, CI zielone (`fmt`, `clippy -D warnings`, `build`, `test`).
 
 ## Szybki start
 
@@ -37,7 +37,7 @@ Pełna tabela, w tym obsługa overlaya ekwipunku i restart po śmierci: `HANDOFF
 
 ## Dokumentacja
 
-- `HANDOFF.md` — aktualny stan projektu, architektura, plan M5 i zasady pracy.
+- `HANDOFF.md` — aktualny stan projektu, architektura, plan M6 i zasady pracy.
 - `roadmap.md` — etapy M0–M8, kryteria akceptacji i Changelog.
 - `AGENTS.md` — zasady dla agentów i konwencje repozytorium.
 

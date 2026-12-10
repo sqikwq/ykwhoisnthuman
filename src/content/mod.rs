@@ -399,6 +399,20 @@ fn validate(db: &ItemDb) {
             ),
             ItemKind::Accessory | ItemKind::Ring => {}
         }
+
+        if let Some(effect) = item.effect {
+            match effect {
+                Effect::Heal(hp) => {
+                    assert!(hp >= 1, "item `{}` must heal at least 1 hit point", item.id)
+                }
+                Effect::Strength(turns) => assert!(
+                    turns >= 1,
+                    "item `{}` must grant strength for at least 1 turn",
+                    item.id
+                ),
+                Effect::MagicMapping | Effect::Blink => {}
+            }
+        }
     }
 
     for (index, item) in db.items.iter().enumerate() {
@@ -652,6 +666,32 @@ mod tests {
     fn validation_rejects_zero_weight() {
         let mut db = copy_db();
         db.items[0].weight = 0;
+        validate(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "must heal at least 1 hit point")]
+    fn validation_rejects_zero_heal() {
+        let mut db = copy_db();
+        let potion = db
+            .items
+            .iter_mut()
+            .find(|item| item.kind == ItemKind::Potion)
+            .expect("a potion exists");
+        potion.effect = Some(Effect::Heal(0));
+        validate(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "must grant strength for at least 1 turn")]
+    fn validation_rejects_zero_strength_turns() {
+        let mut db = copy_db();
+        let potion = db
+            .items
+            .iter_mut()
+            .find(|item| item.kind == ItemKind::Potion)
+            .expect("a potion exists");
+        potion.effect = Some(Effect::Strength(0));
         validate(&db);
     }
 

@@ -336,11 +336,14 @@ impl World {
             }
         }
 
+        // Stealth only trains for a monster the player can actually see: FOV is
+        // recomputed before XP is awarded, so `is_visible` already reflects the
+        // tile the player just moved onto.
         if moved
-            && self
-                .monsters
-                .iter()
-                .any(|monster| monster.pos.chebyshev(self.player.pos) <= i32::from(FOV_RADIUS))
+            && self.monsters.iter().any(|monster| {
+                monster.pos.chebyshev(self.player.pos) <= i32::from(FOV_RADIUS)
+                    && self.map.is_visible(monster.pos)
+            })
         {
             self.award_skill(SkillId::Stealth, 1, events);
         }
@@ -1218,6 +1221,11 @@ mod tests {
         assert_eq!(world.player.pos, Point::new(2, 2));
         assert_eq!(world.turn, 1);
         assert!(world.monsters[0].hp < 20);
+        assert_eq!(
+            world.skills.xp[SkillId::Stealth.index()],
+            0,
+            "a bump attack is not a move and must not train Stealth"
+        );
 
         let hit = events
             .iter()
@@ -1878,6 +1886,94 @@ mod tests {
         world.step(Action::Move { dx: 1, dy: 0 });
 
         assert_eq!(skill_xp(&world, SkillId::Stealth), 1);
+    }
+
+    #[test]
+    fn stealth_needs_line_of_sight_not_just_distance() {
+        // Same geometry for both worlds; only the separating wall differs.
+        let mut blocked = world_from_map(open_map(12), Point::new(2, 2));
+        for y in 1..11 {
+            blocked.map.set(Point::new(5, y), Tile::Wall);
+        }
+        blocked
+            .monsters
+            .push(Monster::new(template("skeleton"), Point::new(7, 2)));
+
+        blocked.step(Action::Move { dx: 1, dy: 0 });
+
+        assert!(
+            !blocked.map.is_visible(Point::new(7, 2)),
+            "the wall must hide the monster"
+        );
+        assert_eq!(
+            skill_xp(&blocked, SkillId::Stealth),
+            0,
+            "moving near a hidden monster must not train Stealth"
+        );
+
+        let mut open = world_from_map(open_map(12), Point::new(2, 2));
+        open.monsters
+            .push(Monster::new(template("skeleton"), Point::new(7, 2)));
+
+        open.step(Action::Move { dx: 1, dy: 0 });
+
+        assert!(open.map.is_visible(Point::new(7, 2)));
+        assert_eq!(skill_xp(&open, SkillId::Stealth), 1);
+    }
+
+    #[test]
+    fn a_skill_level_up_emits_skill_raised_from_step() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        let mut skeleton = Monster::new(template("skeleton"), Point::new(3, 2));
+        skeleton.hp = 100;
+        world.monsters.push(skeleton);
+        // One point below the level-two threshold; a hit adds +2 Combat.
+        world.skills.xp[SkillId::Combat.index()] = crate::sim::skills::XP_PER_LEVEL - 1;
+
+        let events = world.step(Action::Move { dx: 1, dy: 0 });
+
+        assert_eq!(world.skills.level(SkillId::Combat), 2);
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::SkillRaised {
+                    skill: SkillId::Combat,
+                    level: 2
+                }
+            )),
+            "events were: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_rat_can_poison_on_hit() {
+        let mut world = world_from_map(open_map(20), Point::new(2, 2));
+        world.player.hp = 100_000;
+        world.player.max_hp = 100_000;
+        world
+            .monsters
+            .push(Monster::new(template("rat"), Point::new(3, 2)));
+
+        let mut applied = false;
+
+        for _ in 0..128 {
+            let events = world.step(Action::Wait);
+
+            if events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::StatusApplied {
+                        kind: StatusKind::Poison,
+                        ..
+                    }
+                )
+            }) {
+                applied = true;
+                break;
+            }
+        }
+
+        assert!(applied, "a rat never inflicted poison in 128 turns");
     }
 
     #[test]
