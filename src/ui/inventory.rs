@@ -75,7 +75,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines).style(theme::text()), list_area);
 
     let footer = Line::styled(
-        "j/k wybór  e użyj/założ  d upuść  Esc zamknij",
+        "j/k wybór  e użyj/założ  d upuść  b/p/a/r zdejmij  Esc zamknij",
         theme::muted(),
     );
     let footer_area = Rect::new(
@@ -169,6 +169,7 @@ fn stats_text(template: &ItemTemplate) -> String {
             crate::content::Effect::Heal(amount) => format!("leczy {amount}"),
             crate::content::Effect::MagicMapping => "mapa".to_owned(),
             crate::content::Effect::Blink => "migotanie".to_owned(),
+            crate::content::Effect::Strength(turns) => format!("siła {turns} tur"),
         };
         parts.push(text);
     }
@@ -238,6 +239,7 @@ mod tests {
         assert_eq!(content_stats("chain_mail"), "+3 obr");
         assert_eq!(content_stats("amulet_health"), "+10 HP");
         assert_eq!(content_stats("potion_healing"), "leczy 15");
+        assert_eq!(content_stats("potion_strength"), "siła 10 tur");
     }
 
     #[test]
@@ -261,7 +263,7 @@ mod tests {
             assert!(text.contains("b) "), "buffer was: {text:?}");
             assert!(text.contains("+3 atk"), "buffer was: {text:?}");
             assert!(
-                text.contains("j/k wybór  e użyj/założ  d upuść  Esc zamknij"),
+                text.contains("j/k wybór  e użyj/założ  d upuść  b/p/a/r zdejmij  Esc zamknij"),
                 "buffer was: {text:?}"
             );
             assert!(!text.contains('*'), "worn marker must be gone: {text:?}");

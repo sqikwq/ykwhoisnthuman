@@ -2,7 +2,8 @@
 //!
 //! The HUD is split horizontally into 44% / 28% / 28% so that the gauges stay
 //! readable while the log keeps room for messages. HP comes from the
-//! simulation; MP and XP stay placeholders until M4/M5.
+//! simulation, XP from the skill totals, and MP stays a `(0, 0)` placeholder
+//! until a magic-resource system exists.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -43,9 +44,11 @@ fn render_hero(frame: &mut Frame, area: Rect, app: &App) {
 
     let [hp_row, mp_row, xp_row] = Layout::vertical([Constraint::Length(1); 3]).areas(inner);
 
+    let xp = app.world.skills.overall_progress();
+
     frame.render_widget(stat_gauge("HP", hp, theme::HP), hp_row);
     frame.render_widget(stat_gauge("MP", app.mp, theme::MP), mp_row);
-    frame.render_widget(stat_gauge("XP", app.xp, theme::XP), xp_row);
+    frame.render_widget(stat_gauge("XP", xp, theme::XP), xp_row);
 }
 
 fn render_equipment(frame: &mut Frame, area: Rect, app: &App) {

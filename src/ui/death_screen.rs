@@ -11,7 +11,8 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::app::App;
-use crate::ui::{panel, theme};
+use crate::sim::world::{Cause, GameState};
+use crate::ui::{panel, status_name, theme};
 
 /// Popup width in columns, clamped to the terminal.
 const WIDTH: u16 = 48;
@@ -28,9 +29,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     );
     frame.render_widget(Clear, popup);
 
-    let killer = match app.world.state {
-        crate::sim::world::GameState::Dead { killer } => killer,
-        crate::sim::world::GameState::Playing => "nieznany",
+    let cause_line = match app.world.state {
+        GameState::Dead {
+            cause: Cause::Monster(name),
+        } => format!("Zabił cię: {name}"),
+        GameState::Dead {
+            cause: Cause::Status(kind),
+        } => format!("Zginąłeś od: {}", status_name(kind)),
+        GameState::Playing => "Przyczyna nieznana".to_owned(),
     };
 
     let title = Line::styled(
@@ -42,7 +48,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     let lines = vec![
         title,
-        Line::from(format!("Zabił cię: {killer}")),
+        Line::from(cause_line),
         Line::from(format!("Piętro: {}", app.world.floor)),
         Line::from(format!("Tury: {}", app.world.turn)),
         Line::from(format!("Zabójstwa: {}", app.world.kills)),
@@ -61,7 +67,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::world::GameState;
+    use crate::sim::status::StatusKind;
+    use crate::sim::world::{Cause, GameState};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -90,7 +97,9 @@ mod tests {
     fn dead_app() -> App {
         let mut app = App::new(7, false);
         app.world.player.hp = 0;
-        app.world.state = GameState::Dead { killer: "Ghul" };
+        app.world.state = GameState::Dead {
+            cause: Cause::Monster("Ghul"),
+        };
         app
     }
 
@@ -116,6 +125,22 @@ mod tests {
         assert!(!text.contains("Skille"), "buffer was: {text:?}");
         assert!(!text.contains("Bohater"), "buffer was: {text:?}");
         assert!(!text.contains("Ekwipunek"), "buffer was: {text:?}");
+    }
+
+    #[test]
+    fn death_screen_shows_a_status_cause() {
+        let mut app = App::new(7, false);
+        app.world.player.hp = 0;
+        app.world.state = GameState::Dead {
+            cause: Cause::Status(StatusKind::Poison),
+        };
+
+        let text = draw(&app);
+
+        assert!(
+            text.contains("Zginąłeś od: Otrucie"),
+            "buffer was: {text:?}"
+        );
     }
 
     #[test]

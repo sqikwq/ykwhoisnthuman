@@ -6,6 +6,8 @@
 
 use crate::content::Effect;
 use crate::sim::item::Slot;
+use crate::sim::skills::SkillId;
+use crate::sim::status::StatusKind;
 
 /// Something that happened during one simulation step.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +37,11 @@ pub enum Event {
     PlayerDied {
         /// Display name of the killing monster.
         killer: &'static str,
+    },
+    /// The player died to a lingering status effect.
+    PlayerDiedByStatus {
+        /// Status kind that ended the run.
+        kind: StatusKind,
     },
     /// The player descended to a new floor.
     Descended {
@@ -67,6 +74,13 @@ pub enum Event {
         /// Name shown for the item at the moment it was dropped.
         display_name: String,
     },
+    /// The player removed a worn item.
+    ItemUnequipped {
+        /// Display name of the removed item.
+        display_name: String,
+        /// Slot the item was taken from.
+        slot: Slot,
+    },
     /// An item became known to the player.
     ItemIdentified {
         /// Stable content id, recorded in the persistent profile.
@@ -85,4 +99,30 @@ pub enum Event {
     NothingHere,
     /// An item or effect did nothing.
     NoEffect,
+    /// A skill reached a new level.
+    SkillRaised {
+        /// The skill that levelled up.
+        skill: SkillId,
+        /// Its new level.
+        level: u32,
+    },
+    /// A status effect was applied to the player.
+    StatusApplied {
+        /// Status kind that was applied.
+        kind: StatusKind,
+        /// Number of turns it lasts.
+        turns: u32,
+    },
+    /// A status effect dealt damage this turn.
+    StatusTicked {
+        /// Status kind that ticked.
+        kind: StatusKind,
+        /// Damage dealt.
+        damage: i32,
+    },
+    /// A status effect ran out.
+    StatusExpired {
+        /// Status kind that expired.
+        kind: StatusKind,
+    },
 }

@@ -13,12 +13,14 @@ use crate::sim::ai::{self, AiContext, Decision};
 use crate::sim::combat;
 use crate::sim::entity::Monster;
 use crate::sim::event::Event;
-use crate::sim::item::{Equipment, GroundItem, InvItem};
+use crate::sim::item::{Equipment, GroundItem, InvItem, Slot};
 use crate::sim::map::{FOV_RADIUS, Map, Tile};
 use crate::sim::point::Point;
 use crate::sim::procgen;
 use crate::sim::rng::GameRng;
+use crate::sim::skills::{SkillId, Skills};
 use crate::sim::spawn;
+use crate::sim::status::{self, STATUS_DAMAGE, Status, StatusKind};
 
 /// The player's starting and maximum hit points.
 const PLAYER_MAX_HP: i32 = 50;
@@ -60,12 +62,16 @@ pub struct Player {
     pub inventory: Vec<InvItem>,
     /// Currently worn equipment.
     pub equipment: Equipment,
+    /// Active timed status effects.
+    pub statuses: Vec<Status>,
 }
 
 impl Player {
-    /// Attack rating including equipment bonuses.
+    /// Attack rating including equipment and active status bonuses.
     pub fn attack_total(&self) -> i32 {
-        self.attack + self.equipment_bonus(|item| item.attack)
+        self.attack
+            + self.equipment_bonus(|item| item.attack)
+            + status::attack_bonus(&self.statuses)
     }
 
     /// Defense rating including equipment bonuses.
@@ -99,11 +105,20 @@ impl Player {
 pub enum GameState {
     /// The run is in progress.
     Playing,
-    /// The player died; the value is the killer's display name.
+    /// The player died; the value records what ended the run.
     Dead {
-        /// Display name of the monster that landed the killing blow.
-        killer: &'static str,
+        /// The cause of death.
+        cause: Cause,
     },
+}
+
+/// What ended a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// A monster landed the killing blow; carries its display name.
+    Monster(&'static str),
+    /// A lingering status effect drained the last hit point.
+    Status(StatusKind),
 }
 
 /// State of a single dungeon run.
@@ -130,6 +145,8 @@ pub struct World {
     pub kills: u32,
     /// Experience accumulated from kills.
     pub xp: u32,
+    /// Skill experience and levels.
+    pub skills: Skills,
     /// Whether the run is still going.
     pub state: GameState,
     /// Combat-only RNG stream, independent of procgen and spawns.
@@ -167,6 +184,7 @@ impl World {
             defense: PLAYER_DEFENSE,
             inventory: Vec::new(),
             equipment: Equipment::default(),
+            statuses: Vec::new(),
         };
         let ground = spawn::spawn_items(seed, 1, &generated.map, generated.player_start);
         let blocked: Vec<Point> = ground.iter().map(|item| item.pos).collect();
@@ -186,6 +204,7 @@ impl World {
             seed,
             kills: 0,
             xp: 0,
+            skills: Skills::new(),
             state: GameState::Playing,
             combat_rng: GameRng::new(seed ^ COMBAT_SEED_SALT),
             visibility_scratch,
@@ -196,6 +215,17 @@ impl World {
     }
 
     /// Resolves one player action and the monsters' reactions.
+    ///
+    /// Order, fixed and deterministic:
+    /// 1. a dead player does nothing;
+    /// 2. the player action resolves;
+    /// 3. a free action (drop, unequip, blocked move) ends here;
+    /// 4. the turn advances, HP is clamped, and FOV is recomputed;
+    /// 5. skill experience is awarded for the action;
+    /// 6. statuses that were already active *before* the action tick (a status
+    ///    applied this turn waits until the next turn);
+    /// 7. a death from a status ends the turn without any monster AI;
+    /// 8. every monster takes one AI action, which may kill the player.
     pub fn step(&mut self, action: Action) -> Vec<Event> {
         let mut events = Vec::new();
 
@@ -203,8 +233,18 @@ impl World {
             return events;
         }
 
+        // Snapshot the statuses active before this action so newly applied ones
+        // are never ticked in the same turn they appear.
+        let pre_action_statuses: Vec<StatusKind> = self
+            .player
+            .statuses
+            .iter()
+            .map(|status| status.kind)
+            .collect();
+
         let mut turn_used = false;
         let mut made_noise = false;
+        let mut moved = false;
 
         match action {
             Action::Move { dx, dy } => {
@@ -218,6 +258,7 @@ impl World {
                     self.player.pos = target;
                     turn_used = true;
                     made_noise = true;
+                    moved = true;
                 } else {
                     events.push(Event::Blocked);
                 }
@@ -240,6 +281,11 @@ impl World {
                 // Dropping is free: no turn elapses and monsters stay put.
                 return events;
             }
+            Action::Unequip(slot) => {
+                self.unequip_slot(slot, &mut events);
+                // Unequipping is free, like dropping.
+                return events;
+            }
         }
 
         if !turn_used {
@@ -249,9 +295,132 @@ impl World {
         self.turn += 1;
         self.player.hp = self.player.hp.min(self.player.max_hp_total());
         self.map.compute_fov(self.player.pos, FOV_RADIUS);
+
+        let mut skill_events = Vec::new();
+        self.award_action_xp(moved, &events, &mut skill_events);
+        events.extend(skill_events);
+
+        if self.tick_statuses(&pre_action_statuses, &mut events) {
+            return events;
+        }
+
         self.run_ai(made_noise, &mut events);
 
         events
+    }
+
+    /// Awards skill experience for the action that just resolved.
+    ///
+    /// XP is derived from the action's own events (never from RNG): a player hit
+    /// grants Combat, plus Melee when a weapon is worn; a kill grants Combat;
+    /// using a consumable grants Magic; a real move with a monster within FOV
+    /// grants Stealth. Wait, Descend, pickup, equip, drop, and unequip grant
+    /// nothing.
+    fn award_action_xp(&mut self, moved: bool, action_events: &[Event], events: &mut Vec<Event>) {
+        let mut combat = 0;
+        let mut melee = 0;
+        let mut magic = 0;
+
+        for event in action_events {
+            match event {
+                Event::PlayerHit { .. } => {
+                    combat += 2;
+
+                    if self.player.equipment.weapon.is_some() {
+                        melee += 2;
+                    }
+                }
+                Event::MonsterKilled { .. } => combat += 5,
+                Event::ItemUsed { .. } => magic += 3,
+                _ => {}
+            }
+        }
+
+        if moved
+            && self
+                .monsters
+                .iter()
+                .any(|monster| monster.pos.chebyshev(self.player.pos) <= i32::from(FOV_RADIUS))
+        {
+            self.award_skill(SkillId::Stealth, 1, events);
+        }
+
+        for (skill, amount) in [
+            (SkillId::Combat, combat),
+            (SkillId::Melee, melee),
+            (SkillId::Magic, magic),
+        ] {
+            if amount > 0 {
+                self.award_skill(skill, amount, events);
+            }
+        }
+    }
+
+    /// Adds skill experience and emits [`Event::SkillRaised`] on a level-up.
+    fn award_skill(&mut self, skill: SkillId, amount: u32, events: &mut Vec<Event>) {
+        if let Some(level) = self.skills.award(skill, amount) {
+            events.push(Event::SkillRaised { skill, level });
+        }
+    }
+
+    /// Applies per-turn status damage and expires finished statuses.
+    ///
+    /// Only kinds listed in `pre_action_statuses` tick. Returns `true` when a
+    /// status dealt the killing blow, in which case the run ends here and no
+    /// monster acts this turn.
+    fn tick_statuses(
+        &mut self,
+        pre_action_statuses: &[StatusKind],
+        events: &mut Vec<Event>,
+    ) -> bool {
+        let mut expired = Vec::new();
+        let mut fatal = None;
+
+        for index in 0..self.player.statuses.len() {
+            let kind = self.player.statuses[index].kind;
+
+            if !pre_action_statuses.contains(&kind) {
+                continue;
+            }
+
+            if kind.deals_damage() {
+                let damage = STATUS_DAMAGE.min(self.player.hp).max(0);
+
+                if damage > 0 {
+                    self.player.hp -= damage;
+                    events.push(Event::StatusTicked { kind, damage });
+                }
+
+                if self.player.hp == 0 {
+                    fatal = Some(kind);
+                    break;
+                }
+            }
+
+            if self.player.statuses[index].remaining > 0 {
+                self.player.statuses[index].remaining -= 1;
+            }
+
+            if self.player.statuses[index].remaining == 0 {
+                expired.push(kind);
+            }
+        }
+
+        for kind in expired {
+            self.player.statuses.retain(|status| status.kind != kind);
+            events.push(Event::StatusExpired { kind });
+        }
+
+        let Some(kind) = fatal else {
+            return false;
+        };
+
+        self.state = GameState::Dead {
+            cause: Cause::Status(kind),
+        };
+        events.push(Event::PlayerDiedByStatus { kind });
+
+        true
     }
 
     /// Resolves the name the player currently perceives for `template_id`.
@@ -381,6 +550,13 @@ impl World {
             match effect {
                 content::Effect::MagicMapping => self.map.reveal_all(),
                 content::Effect::Blink => self.blink(),
+                content::Effect::Strength(turns) => {
+                    status::apply(&mut self.player.statuses, StatusKind::Strength, turns);
+                    events.push(Event::StatusApplied {
+                        kind: StatusKind::Strength,
+                        turns,
+                    });
+                }
                 content::Effect::Heal(_) => unreachable!(),
             }
         }
@@ -411,6 +587,28 @@ impl World {
             template_id,
         });
         events.push(Event::ItemDropped { display_name });
+    }
+
+    /// Moves the item worn in `slot` back into the inventory.
+    ///
+    /// Like dropping, unequipping is free: it never consumes a turn. An empty
+    /// slot is a no-op, and a full inventory refuses the item.
+    fn unequip_slot(&mut self, slot: Slot, events: &mut Vec<Event>) {
+        let Some(template_id) = self.player.equipment.get(slot) else {
+            events.push(Event::NoEffect);
+            return;
+        };
+
+        if self.player.inventory.len() >= INVENTORY_MAX {
+            events.push(Event::InventoryFull);
+            return;
+        }
+
+        let display_name = self.display_name(template_id);
+        self.player.equipment.set(slot, None);
+        self.player.inventory.push(InvItem { template_id });
+        self.player.hp = self.player.hp.min(self.player.max_hp_total());
+        events.push(Event::ItemUnequipped { display_name, slot });
     }
 
     /// Teleports the player to a random walkable tile.
@@ -578,10 +776,28 @@ impl World {
         });
         self.player.hp = (self.player.hp - damage).max(0);
 
+        // Every received hit trains Dodge.
+        self.award_skill(SkillId::Dodge, 1, events);
+
         if self.player.hp == 0 {
-            self.state = GameState::Dead { killer: name };
+            self.state = GameState::Dead {
+                cause: Cause::Monster(name),
+            };
             events.push(Event::PlayerDied { killer: name });
             return true;
+        }
+
+        // Roll any on-hit status after the damage. Templates without `on_hit`
+        // skip the roll entirely, keeping their RNG stream unchanged.
+        if let Some(on_hit) = self.monsters[index].template.on_hit.clone()
+            && let Some(kind) = StatusKind::from_id(&on_hit.status)
+            && self.combat_rng.chance(on_hit.chance.min(100) as u8)
+        {
+            status::apply(&mut self.player.statuses, kind, on_hit.turns);
+            events.push(Event::StatusApplied {
+                kind,
+                turns: on_hit.turns,
+            });
         }
 
         false
@@ -760,6 +976,7 @@ mod tests {
                 defense: PLAYER_DEFENSE,
                 inventory: Vec::new(),
                 equipment: Equipment::default(),
+                statuses: Vec::new(),
             },
             monsters: Vec::new(),
             ground: Vec::new(),
@@ -770,6 +987,7 @@ mod tests {
             seed: 42,
             kills: 0,
             xp: 0,
+            skills: Skills::new(),
             state: GameState::Playing,
             combat_rng: GameRng::new(42),
             visibility_scratch,
@@ -1061,7 +1279,12 @@ mod tests {
 
         let events = world.step(Action::Wait);
 
-        assert_eq!(world.state, GameState::Dead { killer: "Kultysta" });
+        assert_eq!(
+            world.state,
+            GameState::Dead {
+                cause: Cause::Monster("Kultysta")
+            }
+        );
         assert!(
             events.iter().any(
                 |event| matches!(event, Event::PlayerDied { killer } if *killer == "Kultysta")
@@ -1586,5 +1809,296 @@ mod tests {
             armored < unarmored,
             "armor did not lower incoming damage: {unarmored} vs {armored}"
         );
+    }
+
+    fn skill_xp(world: &World, skill: SkillId) -> u32 {
+        world.skills.xp[skill.index()]
+    }
+
+    #[test]
+    fn a_hit_awards_combat_and_melee_xp() {
+        let mut bare = world_from_map(open_map(12), Point::new(2, 2));
+        let mut skeleton = Monster::new(template("skeleton"), Point::new(3, 2));
+        skeleton.hp = 100;
+        bare.monsters.push(skeleton);
+        bare.step(Action::Move { dx: 1, dy: 0 });
+
+        assert_eq!(skill_xp(&bare, SkillId::Combat), 2);
+        assert_eq!(skill_xp(&bare, SkillId::Melee), 0);
+
+        let mut armed = world_from_map(open_map(12), Point::new(2, 2));
+        armed.player.equipment.set(Slot::Weapon, Some("war_axe"));
+        let mut skeleton = Monster::new(template("skeleton"), Point::new(3, 2));
+        skeleton.hp = 100;
+        armed.monsters.push(skeleton);
+        armed.step(Action::Move { dx: 1, dy: 0 });
+
+        assert_eq!(skill_xp(&armed, SkillId::Combat), 2);
+        assert_eq!(skill_xp(&armed, SkillId::Melee), 2);
+    }
+
+    #[test]
+    fn a_kill_awards_extra_combat_xp() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        let mut rat = Monster::new(template("rat"), Point::new(3, 2));
+        rat.hp = 1;
+        world.monsters.push(rat);
+
+        let events = world.step(Action::Move { dx: 1, dy: 0 });
+
+        // Two XP for the hit, five for the kill.
+        assert_eq!(skill_xp(&world, SkillId::Combat), 7);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::MonsterKilled { .. }))
+        );
+    }
+
+    #[test]
+    fn using_a_consumable_awards_magic_xp() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.player.hp = 10;
+        world.player.inventory.push(InvItem {
+            template_id: "potion_healing",
+        });
+
+        world.step(Action::Use(0));
+
+        assert_eq!(skill_xp(&world, SkillId::Magic), 3);
+    }
+
+    #[test]
+    fn moving_near_a_monster_awards_stealth_xp() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world
+            .monsters
+            .push(Monster::new(template("skeleton"), Point::new(7, 2)));
+
+        world.step(Action::Move { dx: 1, dy: 0 });
+
+        assert_eq!(skill_xp(&world, SkillId::Stealth), 1);
+    }
+
+    #[test]
+    fn waiting_awards_no_skill_xp() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+
+        world.step(Action::Wait);
+
+        for skill in SkillId::ALL {
+            assert_eq!(skill_xp(&world, skill), 0, "wait trained {skill:?}");
+        }
+    }
+
+    #[test]
+    fn receiving_a_hit_awards_dodge_xp() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world
+            .monsters
+            .push(Monster::new(template("skeleton"), Point::new(3, 2)));
+
+        world.step(Action::Wait);
+
+        assert_eq!(skill_xp(&world, SkillId::Dodge), 1);
+    }
+
+    #[test]
+    fn a_strength_potion_grants_a_temporary_attack_bonus() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        let base = world.player.attack_total();
+        world.player.inventory.push(InvItem {
+            template_id: "potion_strength",
+        });
+
+        let events = world.step(Action::Use(0));
+
+        assert_eq!(
+            world.player.statuses,
+            vec![Status::new(StatusKind::Strength, 10)]
+        );
+        assert_eq!(world.player.attack_total(), base + 2);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::StatusApplied {
+                kind: StatusKind::Strength,
+                turns: 10
+            }
+        )));
+    }
+
+    #[test]
+    fn strength_expires_after_its_turns() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.player.statuses = vec![Status::new(StatusKind::Strength, 1)];
+        let base = world.player.attack_total();
+
+        let events = world.step(Action::Wait);
+
+        assert!(world.player.statuses.is_empty());
+        assert_eq!(world.player.attack_total(), base - 2);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::StatusExpired {
+                kind: StatusKind::Strength
+            }
+        )));
+    }
+
+    #[test]
+    fn bleed_ticks_each_turn_and_then_expires() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.player.statuses = vec![Status::new(StatusKind::Bleed, 2)];
+        let hp = world.player.hp;
+
+        let first = world.step(Action::Wait);
+
+        assert_eq!(world.player.hp, hp - status::STATUS_DAMAGE);
+        assert_eq!(world.player.statuses[0].remaining, 1);
+        assert!(first.iter().any(|event| matches!(
+            event,
+            Event::StatusTicked {
+                kind: StatusKind::Bleed,
+                damage: status::STATUS_DAMAGE
+            }
+        )));
+
+        let second = world.step(Action::Wait);
+
+        assert_eq!(world.player.hp, hp - 2 * status::STATUS_DAMAGE);
+        assert!(world.player.statuses.is_empty());
+        assert!(second.iter().any(|event| matches!(
+            event,
+            Event::StatusExpired {
+                kind: StatusKind::Bleed
+            }
+        )));
+    }
+
+    #[test]
+    fn a_status_applied_this_turn_does_not_tick_yet() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.player.inventory.push(InvItem {
+            template_id: "potion_strength",
+        });
+
+        world.step(Action::Use(0));
+
+        assert_eq!(world.player.statuses[0].remaining, 10);
+    }
+
+    #[test]
+    fn a_status_can_end_the_run_without_monster_ai() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.player.hp = 1;
+        world.player.statuses = vec![Status::new(StatusKind::Bleed, 5)];
+        // A monster that would attack if the AI ran.
+        world
+            .monsters
+            .push(Monster::new(template("cultist"), Point::new(3, 2)));
+
+        let events = world.step(Action::Wait);
+
+        assert_eq!(world.player.hp, 0);
+        assert_eq!(
+            world.state,
+            GameState::Dead {
+                cause: Cause::Status(StatusKind::Bleed)
+            }
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::PlayerDiedByStatus {
+                kind: StatusKind::Bleed
+            }
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::MonsterHit { .. })),
+            "monster AI must not run after a status death: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_ghoul_can_inflict_bleed_on_hit() {
+        let mut world = world_from_map(open_map(20), Point::new(2, 2));
+        world.player.hp = 100_000;
+        world.player.max_hp = 100_000;
+        world
+            .monsters
+            .push(Monster::new(template("ghoul"), Point::new(3, 2)));
+
+        let mut applied = false;
+
+        for _ in 0..64 {
+            let events = world.step(Action::Wait);
+
+            if events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::StatusApplied {
+                        kind: StatusKind::Bleed,
+                        ..
+                    }
+                )
+            }) {
+                applied = true;
+                break;
+            }
+        }
+
+        assert!(applied, "a ghoul never inflicted bleed in 64 turns");
+    }
+
+    #[test]
+    fn unequipping_returns_the_item_to_the_inventory_for_free() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.player.equipment.set(Slot::Weapon, Some("war_axe"));
+        let turn = world.turn;
+
+        let events = world.step(Action::Unequip(Slot::Weapon));
+
+        assert_eq!(world.turn, turn, "unequipping must be free");
+        assert_eq!(world.player.equipment.get(Slot::Weapon), None);
+        assert_eq!(world.player.inventory.len(), 1);
+        assert_eq!(world.player.inventory[0].template_id, "war_axe");
+        assert!(matches!(
+            events.as_slice(),
+            [Event::ItemUnequipped {
+                slot: Slot::Weapon,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn unequipping_an_empty_slot_costs_nothing() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        let turn = world.turn;
+
+        let events = world.step(Action::Unequip(Slot::Armor));
+
+        assert_eq!(events, vec![Event::NoEffect]);
+        assert_eq!(world.turn, turn);
+    }
+
+    #[test]
+    fn unequipping_into_a_full_inventory_reports_it() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.player.equipment.set(Slot::Weapon, Some("war_axe"));
+
+        for _ in 0..INVENTORY_MAX {
+            world.player.inventory.push(InvItem {
+                template_id: "rusty_sword",
+            });
+        }
+
+        let turn = world.turn;
+        let events = world.step(Action::Unequip(Slot::Weapon));
+
+        assert_eq!(events, vec![Event::InventoryFull]);
+        assert_eq!(world.turn, turn);
+        assert_eq!(world.player.equipment.get(Slot::Weapon), Some("war_axe"));
     }
 }

@@ -2,6 +2,8 @@
 //!
 //! The UI maps keys to [`Action`] values; the simulation never sees key codes.
 
+use crate::sim::item::Slot;
+
 /// One player action, resolved by [`World::step`](crate::sim::world::World::step).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -24,4 +26,6 @@ pub enum Action {
     Equip(usize),
     /// Drop the inventory item at the given index.
     Drop(usize),
+    /// Remove the item worn in the given slot back into the inventory.
+    Unequip(Slot),
 }

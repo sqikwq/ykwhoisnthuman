@@ -96,6 +96,18 @@ weight = 10
 min_floor = 2
 
 [[items]]
+id = "potion_strength"
+name = "Mikstura siły"
+kind = "potion"
+glyph = '!'
+attack = 0
+defense = 0
+max_hp = 0
+effect = { strength = 10 }
+weight = 10
+min_floor = 2
+
+[[items]]
 id = "scroll_mapping"
 name = "Zwój mapowania"
 kind = "scroll"

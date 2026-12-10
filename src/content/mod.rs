@@ -11,6 +11,8 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
+use crate::sim::skills::SkillId;
+
 /// Color names accepted in `monsters.toml`.
 ///
 /// The UI maps these names to palette entries in `ui::theme`, so content never
@@ -42,13 +44,59 @@ pub struct MonsterTemplate {
     pub noise_radius: u32,
     /// Symbolic palette name, one of [`MONSTER_COLORS`].
     pub color: String,
+    /// Optional status the monster can inflict on a successful hit.
+    #[serde(default)]
+    pub on_hit: Option<OnHit>,
+}
+
+/// A status a monster can inflict when it hits the player.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OnHit {
+    /// Stable status id, one of `poison` or `bleed`.
+    pub status: String,
+    /// Chance to apply the status, in percent (`0..=100`).
+    pub chance: u32,
+    /// Number of turns the status lasts.
+    pub turns: u32,
 }
 
 /// The full monster catalogue.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct MonsterDb {
     /// All monster species, in file order.
     pub monsters: Vec<MonsterTemplate>,
+}
+
+/// One perk unlocked when a skill reaches its level.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SkillPerk {
+    /// Level at which the perk unlocks (at least two).
+    pub level: u32,
+    /// Stable machine identifier.
+    pub id: String,
+    /// Polish perk name shown in the UI.
+    pub name: String,
+    /// Short Polish description of the perk.
+    pub description: String,
+}
+
+/// One trainable skill and its perks.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SkillTemplate {
+    /// Stable machine identifier, matching a [`SkillId`].
+    pub id: String,
+    /// Polish display name shown in the UI.
+    pub name: String,
+    /// Perks unlocked at level thresholds.
+    #[serde(default)]
+    pub perk: Vec<SkillPerk>,
+}
+
+/// The full skill catalogue.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SkillDb {
+    /// All skills, in file order.
+    pub skill: Vec<SkillTemplate>,
 }
 
 /// What kind of equipment slot an item occupies, or that it is consumable.
@@ -79,6 +127,8 @@ pub enum Effect {
     MagicMapping,
     /// Teleports the player to a random walkable tile.
     Blink,
+    /// Grants the strength status for the given number of turns.
+    Strength(u32),
 }
 
 /// One item definition.
@@ -158,6 +208,16 @@ static ITEMS: LazyLock<ItemDb> = LazyLock::new(|| {
     db
 });
 
+static SKILLS: LazyLock<SkillDb> = LazyLock::new(|| {
+    let db: SkillDb = match toml::from_str(include_str!("skills.toml")) {
+        Ok(db) => db,
+        Err(error) => panic!("invalid skills.toml: {error}"),
+    };
+
+    validate_skills(&db);
+    db
+});
+
 /// Returns the validated monster catalogue.
 pub fn monsters() -> &'static MonsterDb {
     &MONSTERS
@@ -166,6 +226,23 @@ pub fn monsters() -> &'static MonsterDb {
 /// Returns the validated item catalogue.
 pub fn items() -> &'static ItemDb {
     &ITEMS
+}
+
+/// Returns the validated skill catalogue.
+pub fn skills() -> &'static SkillDb {
+    &SKILLS
+}
+
+/// Looks up a skill template by its stable id.
+///
+/// Validation guarantees that every [`SkillId`] has a template, so this never
+/// panics on the built-in catalogue.
+pub fn skill(id: SkillId) -> &'static SkillTemplate {
+    skills()
+        .skill
+        .iter()
+        .find(|skill| skill.id == id.id())
+        .expect("skills.toml defines every SkillId")
 }
 
 /// Looks up an item template by its stable id.
@@ -228,6 +305,26 @@ fn validate_monsters(db: &MonsterDb) {
             monster.id,
             monster.color
         );
+
+        if let Some(on_hit) = &monster.on_hit {
+            assert!(
+                matches!(on_hit.status.as_str(), "poison" | "bleed"),
+                "monster `{}` on_hit status `{}` must be `poison` or `bleed`",
+                monster.id,
+                on_hit.status
+            );
+            assert!(
+                on_hit.chance <= 100,
+                "monster `{}` on_hit chance {} is above 100",
+                monster.id,
+                on_hit.chance
+            );
+            assert!(
+                on_hit.turns >= 1,
+                "monster `{}` on_hit must last at least one turn",
+                monster.id
+            );
+        }
     }
 
     for (index, monster) in db.monsters.iter().enumerate() {
@@ -315,6 +412,76 @@ fn validate(db: &ItemDb) {
     }
 }
 
+/// Checks the skill catalogue invariants.
+fn validate_skills(db: &SkillDb) {
+    assert!(
+        !db.skill.is_empty(),
+        "skills.toml must define at least one skill"
+    );
+
+    for (index, skill) in db.skill.iter().enumerate() {
+        assert!(
+            !db.skill[index + 1..]
+                .iter()
+                .any(|other| other.id == skill.id),
+            "duplicate skill id `{}`",
+            skill.id
+        );
+    }
+
+    assert_eq!(
+        db.skill.len(),
+        SkillId::ALL.len(),
+        "skills.toml must define exactly {} skills",
+        SkillId::ALL.len()
+    );
+
+    for skill in &db.skill {
+        assert!(
+            SkillId::from_id(&skill.id).is_some(),
+            "skill `{}` is not a known SkillId",
+            skill.id
+        );
+        assert!(
+            !skill.name.is_empty(),
+            "skill `{}` has an empty name",
+            skill.id
+        );
+        assert!(
+            !skill.perk.is_empty(),
+            "skill `{}` must define at least one perk",
+            skill.id
+        );
+
+        for perk in &skill.perk {
+            assert!(
+                !perk.id.is_empty(),
+                "skill `{}` has a perk with an empty id",
+                skill.id
+            );
+            assert!(
+                !perk.name.is_empty(),
+                "perk `{}` has an empty name",
+                perk.id
+            );
+            assert!(
+                perk.level >= 2,
+                "perk `{}` level {} must be at least 2",
+                perk.id,
+                perk.level
+            );
+        }
+    }
+
+    for skill in SkillId::ALL {
+        assert!(
+            db.skill.iter().any(|candidate| candidate.id == skill.id()),
+            "skills.toml is missing skill `{}`",
+            skill.id()
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,10 +517,10 @@ mod tests {
     }
 
     #[test]
-    fn item_catalogue_loads_with_the_ten_definitions() {
+    fn item_catalogue_loads_with_the_eleven_definitions() {
         let db = items();
 
-        assert_eq!(db.items.len(), 10);
+        assert_eq!(db.items.len(), 11);
         assert_eq!(db.potion_appearances.len(), 6);
         assert_eq!(db.scroll_appearances.len(), 4);
 
@@ -366,6 +533,7 @@ mod tests {
             "amulet_health",
             "potion_healing",
             "potion_vigor",
+            "potion_strength",
             "scroll_mapping",
             "scroll_blink",
         ] {
@@ -382,8 +550,51 @@ mod tests {
         let potion = item("potion_healing").expect("potion exists");
         assert_eq!(potion.effect, Some(Effect::Heal(15)));
 
+        let strength = item("potion_strength").expect("strength potion exists");
+        assert_eq!(strength.name, "Mikstura siły");
+        assert_eq!(strength.effect, Some(Effect::Strength(10)));
+
         let scroll = item("scroll_mapping").expect("scroll exists");
         assert_eq!(scroll.effect, Some(Effect::MagicMapping));
+    }
+
+    #[test]
+    fn monster_on_hit_is_parsed_and_validated() {
+        let rat = monster("rat").expect("rat exists");
+        let on_hit = rat.on_hit.as_ref().expect("rat inflicts poison");
+        assert_eq!(on_hit.status, "poison");
+        assert_eq!(on_hit.chance, 35);
+        assert_eq!(on_hit.turns, 3);
+
+        let ghoul = monster("ghoul").expect("ghoul exists");
+        let on_hit = ghoul.on_hit.as_ref().expect("ghoul inflicts bleed");
+        assert_eq!(on_hit.status, "bleed");
+        assert_eq!(on_hit.chance, 50);
+        assert_eq!(on_hit.turns, 3);
+
+        assert!(monster("skeleton").expect("skeleton").on_hit.is_none());
+        assert!(monster("cultist").expect("cultist").on_hit.is_none());
+    }
+
+    #[test]
+    fn skill_catalogue_lists_the_five_skills_with_perks() {
+        let db = skills();
+
+        assert_eq!(db.skill.len(), 5);
+
+        for skill_id in SkillId::ALL {
+            let template = skill(skill_id);
+            assert_eq!(template.id, skill_id.id());
+            assert!(!template.name.is_empty());
+            assert_eq!(template.perk.len(), 1);
+            assert!(template.perk[0].level >= 2);
+        }
+
+        assert_eq!(skill(SkillId::Combat).name, "Walka wręcz");
+        assert_eq!(skill(SkillId::Melee).name, "Broń biała");
+        assert_eq!(skill(SkillId::Dodge).name, "Unik");
+        assert_eq!(skill(SkillId::Stealth).name, "Skradanie");
+        assert_eq!(skill(SkillId::Magic).name, "Magia");
     }
 
     fn copy_db() -> ItemDb {
@@ -442,5 +653,86 @@ mod tests {
         let mut db = copy_db();
         db.items[0].weight = 0;
         validate(&db);
+    }
+
+    fn copy_skills() -> SkillDb {
+        skills().clone()
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate skill id")]
+    fn skill_validation_rejects_duplicate_ids() {
+        let mut db = copy_skills();
+        let duplicate = db.skill[0].clone();
+        db.skill.push(duplicate);
+        validate_skills(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "has an empty name")]
+    fn skill_validation_rejects_empty_names() {
+        let mut db = copy_skills();
+        db.skill[0].name.clear();
+        validate_skills(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "must be at least 2")]
+    fn skill_validation_rejects_low_perk_levels() {
+        let mut db = copy_skills();
+        db.skill[0].perk[0].level = 1;
+        validate_skills(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not a known SkillId")]
+    fn skill_validation_rejects_unknown_ids() {
+        let mut db = copy_skills();
+        db.skill[0].id = "archery".to_owned();
+        validate_skills(&db);
+    }
+
+    fn copy_monsters() -> MonsterDb {
+        monsters().clone()
+    }
+
+    #[test]
+    #[should_panic(expected = "must be `poison` or `bleed`")]
+    fn monster_validation_rejects_unknown_on_hit_status() {
+        let mut db = copy_monsters();
+        if let Some(on_hit) = db.monsters[0].on_hit.as_mut() {
+            on_hit.status = "burn".to_owned();
+        } else {
+            db.monsters[0].on_hit = Some(OnHit {
+                status: "burn".to_owned(),
+                chance: 10,
+                turns: 1,
+            });
+        }
+        validate_monsters(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "chance 101 is above 100")]
+    fn monster_validation_rejects_high_on_hit_chance() {
+        let mut db = copy_monsters();
+        db.monsters[0].on_hit = Some(OnHit {
+            status: "poison".to_owned(),
+            chance: 101,
+            turns: 1,
+        });
+        validate_monsters(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "must last at least one turn")]
+    fn monster_validation_rejects_zero_on_hit_turns() {
+        let mut db = copy_monsters();
+        db.monsters[0].on_hit = Some(OnHit {
+            status: "poison".to_owned(),
+            chance: 10,
+            turns: 0,
+        });
+        validate_monsters(&db);
     }
 }

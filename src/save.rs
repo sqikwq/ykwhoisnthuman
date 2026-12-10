@@ -22,10 +22,12 @@ use crate::sim::item::{Equipment, GroundItem, InvItem, Slot};
 use crate::sim::map::{FOV_RADIUS, MAP_HEIGHT, MAP_WIDTH, Map, Tile};
 use crate::sim::point::Point;
 use crate::sim::rng::GameRng;
+use crate::sim::skills::{SkillId, Skills};
+use crate::sim::status::{Status, StatusKind};
 use crate::sim::world::{GameState, INVENTORY_MAX, Player, World};
 
 /// Current save format version.
-pub const SAVE_VERSION: u32 = 1;
+pub const SAVE_VERSION: u32 = 2;
 /// Name of the save document.
 const SAVE_FILE: &str = "save.json";
 /// Temporary file used for the atomic rename.
@@ -49,6 +51,9 @@ struct SaveGame {
     ground: Vec<GroundSave>,
     disguises: BTreeMap<String, String>,
     identified: Vec<String>,
+    /// Cumulative experience per skill id. Missing in v1 saves (defaults to none).
+    #[serde(default)]
+    skills: BTreeMap<String, u32>,
     rng: GameRng,
     state: String,
 }
@@ -64,6 +69,18 @@ struct PlayerSave {
     inventory: Vec<String>,
     /// Weapon, armour, accessory, ring.
     equipment: [Option<String>; 4],
+    /// Active status effects. Missing in v1 saves (defaults to none).
+    #[serde(default)]
+    statuses: Vec<StatusSave>,
+}
+
+/// Serializable status effect.
+#[derive(Debug, Serialize, Deserialize)]
+struct StatusSave {
+    /// Stable status id.
+    kind: String,
+    /// Turns left.
+    remaining: u32,
 }
 
 /// Serializable map state. Visibility is recomputed on load.
@@ -248,6 +265,15 @@ fn world_to_save(world: &World) -> Option<SaveGame> {
                 .map(|item| item.template_id.to_owned())
                 .collect(),
             equipment: equipment_to_save(&world.player.equipment),
+            statuses: world
+                .player
+                .statuses
+                .iter()
+                .map(|status| StatusSave {
+                    kind: status.kind.id().to_owned(),
+                    remaining: status.remaining,
+                })
+                .collect(),
         },
         map: MapSave {
             width: world.map.width(),
@@ -280,6 +306,10 @@ fn world_to_save(world: &World) -> Option<SaveGame> {
             .map(|(id, appearance)| ((*id).to_owned(), (*appearance).to_owned()))
             .collect(),
         identified: world.identified.iter().map(|id| (*id).to_owned()).collect(),
+        skills: SkillId::ALL
+            .iter()
+            .map(|skill| (skill.id().to_owned(), world.skills.xp[skill.index()]))
+            .collect(),
         rng: world.combat_rng.clone(),
         state: "playing".to_owned(),
     })
@@ -288,8 +318,8 @@ fn world_to_save(world: &World) -> Option<SaveGame> {
 /// Validates and rebuilds a world from a save document.
 fn save_to_world(save: SaveGame) -> Result<World> {
     ensure!(
-        save.version == SAVE_VERSION,
-        "unsupported save version {} (expected {})",
+        (1..=SAVE_VERSION).contains(&save.version),
+        "unsupported save version {} (supported 1..={})",
         save.version,
         SAVE_VERSION
     );
@@ -438,6 +468,33 @@ fn save_to_world(save: SaveGame) -> Result<World> {
         identified.insert(resolve_item(&id)?);
     }
 
+    // Skills and statuses are absent in v1 saves; unknown skill ids are ignored
+    // so an older save still loads after a content change.
+    let mut skills = Skills::new();
+
+    for (id, xp) in &save.skills {
+        if let Some(skill) = SkillId::from_id(id) {
+            skills.xp[skill.index()] = *xp;
+        }
+    }
+
+    let mut statuses = Vec::with_capacity(save.player.statuses.len());
+
+    for status in &save.player.statuses {
+        let kind = StatusKind::from_id(&status.kind)
+            .ok_or_else(|| anyhow!("unknown status `{}`", status.kind))?;
+
+        ensure!(
+            status.remaining > 0,
+            "status `{}` has zero remaining turns",
+            status.kind
+        );
+        statuses.push(Status {
+            kind,
+            remaining: status.remaining,
+        });
+    }
+
     let mut player = Player {
         pos: save.player.pos,
         hp: save.player.hp,
@@ -446,6 +503,7 @@ fn save_to_world(save: SaveGame) -> Result<World> {
         defense: save.player.defense,
         inventory,
         equipment,
+        statuses,
     };
 
     // Overflow is clamped instead of rejected: equipment bonuses may have
@@ -467,6 +525,7 @@ fn save_to_world(save: SaveGame) -> Result<World> {
         seed: save.seed,
         kills: save.kills,
         xp: save.xp,
+        skills,
         state: GameState::Playing,
         combat_rng: save.rng,
         visibility_scratch,
@@ -524,7 +583,9 @@ mod tests {
 
     use crate::sim::action::Action;
     use crate::sim::entity::AiState;
+    use crate::sim::event::Event;
     use crate::sim::item::{Equipment, Slot};
+    use crate::sim::world::Cause;
     use crate::test_util::TempDir;
 
     fn free_points(world: &World, count: usize) -> Vec<Point> {
@@ -558,6 +619,11 @@ mod tests {
         world.player.hp = 31;
         world.player.attack = 9;
         world.player.defense = 4;
+        world.player.statuses = vec![
+            Status::new(StatusKind::Bleed, 3),
+            Status::new(StatusKind::Strength, 7),
+        ];
+        world.skills.xp = [80, 45, 12, 0, 120];
         world.player.inventory = vec![
             InvItem {
                 template_id: "potion_healing",
@@ -605,6 +671,7 @@ mod tests {
         assert_eq!(loaded.turn, world.turn);
         assert_eq!(loaded.kills, world.kills);
         assert_eq!(loaded.xp, world.xp);
+        assert_eq!(loaded.skills, world.skills);
         assert_eq!(loaded.player.pos, world.player.pos);
         assert_eq!(loaded.player.hp, world.player.hp);
         assert_eq!(loaded.player.max_hp, world.player.max_hp);
@@ -612,6 +679,7 @@ mod tests {
         assert_eq!(loaded.player.defense, world.player.defense);
         assert_eq!(loaded.player.inventory, world.player.inventory);
         assert_eq!(loaded.player.equipment, world.player.equipment);
+        assert_eq!(loaded.player.statuses, world.player.statuses);
         assert_eq!(loaded.map.tiles(), world.map.tiles());
         assert_eq!(loaded.map.explored(), world.map.explored());
         assert_eq!(loaded.monsters.len(), world.monsters.len());
@@ -855,7 +923,9 @@ mod tests {
         let dir = TempDir::new("dead");
         let manager = SaveManager::new(dir.path());
         let mut world = sample_world();
-        world.state = GameState::Dead { killer: "Ghul" };
+        world.state = GameState::Dead {
+            cause: Cause::Monster("Ghul"),
+        };
 
         manager.save(&world).expect("save is a no-op");
         assert!(!dir.path().join(SAVE_FILE).exists());
@@ -916,6 +986,65 @@ mod tests {
         assert_eq!(
             loaded.player.equipment.get(Slot::Ring),
             Some("ring_protection")
+        );
+    }
+
+    #[test]
+    fn version_one_save_migrates_with_default_skills_and_statuses() {
+        let dir = TempDir::new("migrate-v1");
+        let manager = SaveManager::new(dir.path());
+
+        let world = World::new(4242);
+        let mut value = serde_json::to_value(world_to_save(&world).expect("living world"))
+            .expect("serialize save to value");
+        value["version"] = serde_json::json!(1);
+        value
+            .as_object_mut()
+            .expect("save is an object")
+            .remove("skills");
+        value["player"]
+            .as_object_mut()
+            .expect("player is an object")
+            .remove("statuses");
+
+        fs::write(
+            dir.path().join(SAVE_FILE),
+            serde_json::to_string(&value).expect("serialize v1 doc"),
+        )
+        .expect("write v1 save");
+
+        let loaded = manager.load().expect("v1 migrates").expect("save exists");
+
+        assert_eq!(loaded.skills, Skills::new());
+        assert!(loaded.player.statuses.is_empty());
+        assert_eq!(loaded.seed, world.seed);
+    }
+
+    #[test]
+    fn statuses_do_not_tick_twice_after_load() {
+        let dir = TempDir::new("status-load");
+        let manager = SaveManager::new(dir.path());
+
+        let mut world = World::new(30);
+        world.monsters.clear();
+        world.ground.clear();
+        world.player.statuses = vec![Status::new(StatusKind::Bleed, 5)];
+        let hp = world.player.hp;
+
+        manager.save(&world).expect("save");
+        let mut loaded = manager.load().expect("load").expect("save exists");
+
+        let events = loaded.step(Action::Wait);
+
+        assert_eq!(loaded.player.hp, hp - crate::sim::status::STATUS_DAMAGE);
+        assert_eq!(loaded.player.statuses[0].remaining, 4);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Event::StatusTicked { .. }))
+                .count(),
+            1,
+            "a loaded status must tick exactly once: {events:?}"
         );
     }
 }

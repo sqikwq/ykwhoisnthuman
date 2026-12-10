@@ -1,0 +1,55 @@
+# Skill catalogue.
+#
+# Exactly five entries, one per `SkillId` in `src/sim/skills.rs`. Each skill
+# unlocks an informational perk at the stated level; in M5 perks grant no stat
+# bonuses, they are only shown in the sidebar once the level is reached.
+
+[[skill]]
+id = "combat"
+name = "Walka wręcz"
+
+[[skill.perk]]
+level = 3
+id = "combat_cleave"
+name = "Potężny cios"
+description = "Silniejsze uderzenia w każdej walce."
+
+[[skill]]
+id = "melee"
+name = "Broń biała"
+
+[[skill.perk]]
+level = 3
+id = "melee_precise"
+name = "Precyzyjne cięcie"
+description = "Broń w dłoni zadaje więcej obrażeń."
+
+[[skill]]
+id = "dodge"
+name = "Unik"
+
+[[skill.perk]]
+level = 3
+id = "dodge_roll"
+name = "Unik w bok"
+description = "Zręczniejsze wymijanie ciosów."
+
+[[skill]]
+id = "stealth"
+name = "Skradanie"
+
+[[skill.perk]]
+level = 3
+id = "stealth_steps"
+name = "Ciche kroki"
+description = "Ruch w pobliżu wrogów mniej rzuca się w oczy."
+
+[[skill]]
+id = "magic"
+name = "Magia"
+
+[[skill.perk]]
+level = 3
+id = "magic_focus"
+name = "Skupienie"
+description = "Mocniejsze efekty mikstur i zwojów."

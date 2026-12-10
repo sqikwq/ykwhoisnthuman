@@ -1,7 +1,7 @@
-//! Left sidebar with tabs and per-tab placeholder content.
+//! Left sidebar with tabs: skills, run progress, and active statuses.
 //!
-//! The data shown here is intentionally hardcoded until M3/M5 wire the sidebar
-//! to the simulation. Layout and styling are final for M1.
+//! The skills and statuses tabs read live simulation state. The progress tab is
+//! still a placeholder for M6 (deltas since the previous run).
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -10,23 +10,17 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Tabs};
 
 use crate::app::{App, SidebarTab};
-use crate::ui::{panel, theme};
+use crate::content;
+use crate::sim::skills::SkillId;
+use crate::sim::status::StatusKind;
+use crate::ui::{fit_text, panel, status_name, theme, turns_label};
 
 /// Width reserved for the skill name column.
 const NAME_WIDTH: usize = 11;
 /// Fixed width of the level segment, e.g. `" Lv 4 "` or `" Lv10 "`.
 const LEVEL_WIDTH: usize = 6;
 
-/// Placeholder skills: `(name, level, progress percent)`.
-const SKILLS: [(&str, u32, u32); 5] = [
-    ("Walka wrecz", 4, 60),
-    ("Bron biala", 3, 45),
-    ("Unik", 2, 30),
-    ("Skradanie", 1, 15),
-    ("Magia", 0, 5),
-];
-
-/// Placeholder deltas since the previous run: `(text, positive)`.
+/// Placeholder deltas since the previous run: `(text, positive)` (M6).
 const PROGRESS: [(&str, bool); 5] = [
     ("+1 Walka wrecz", true),
     ("+5 HP maks.", true),
@@ -35,16 +29,13 @@ const PROGRESS: [(&str, bool); 5] = [
     ("-1 Skradanie", false),
 ];
 
-/// Placeholder active statuses.
-const STATUSES: [&str; 2] = ["Krwawienie (2 tury)", "Otrucie (1 tura)"];
-
 /// Renders the sidebar in `area`.
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let [tabs_area, body_area] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
 
     render_tabs(frame, tabs_area, app.tab);
-    render_body(frame, body_area, app.tab);
+    render_body(frame, body_area, app);
 }
 
 fn render_tabs(frame: &mut Frame, area: Rect, tab: SidebarTab) {
@@ -59,36 +50,54 @@ fn render_tabs(frame: &mut Frame, area: Rect, tab: SidebarTab) {
     frame.render_widget(tabs, area);
 }
 
-fn render_body(frame: &mut Frame, area: Rect, tab: SidebarTab) {
-    let block = panel(match tab {
+fn render_body(frame: &mut Frame, area: Rect, app: &App) {
+    let block = panel(match app.tab {
         SidebarTab::Skills => "Umiejętności",
         SidebarTab::Progress => "Od ostatniej próby",
         SidebarTab::Statuses => "Statusy",
     });
     let inner = block.inner(area);
 
-    let lines = match tab {
-        SidebarTab::Skills => skill_lines(inner.width),
+    let lines = match app.tab {
+        SidebarTab::Skills => skill_lines(app, inner.width),
         SidebarTab::Progress => progress_lines(),
-        SidebarTab::Statuses => status_lines(),
+        SidebarTab::Statuses => status_lines(app, inner.width),
     };
 
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines).style(theme::text()), inner);
 }
 
-/// Builds the aligned skill rows.
-fn skill_lines(width: u16) -> Vec<Line<'static>> {
+/// Builds the live skill rows plus any unlocked perks.
+fn skill_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     // Derive the bar width from the available space so lines never overflow
     // the narrowest supported sidebar.
     let bar_width = usize::from(width)
         .saturating_sub(NAME_WIDTH + LEVEL_WIDTH + 2)
         .max(1);
+    let mut lines = Vec::new();
 
-    SKILLS
-        .iter()
-        .map(|&(name, level, percent)| skill_line(name, level, percent, bar_width))
-        .collect()
+    for skill in SkillId::ALL {
+        let template = content::skill(skill);
+        let name = fit_text(&template.name, NAME_WIDTH);
+        let level = app.world.skills.level(skill);
+        let percent = app.world.skills.progress_percent(skill);
+
+        lines.push(skill_line(&name, level, percent, bar_width));
+
+        for perk in &template.perk {
+            if app.world.skills.has_perk(skill, perk.level) {
+                let text = fit_text(&format!("  + {}", perk.name), usize::from(width));
+                lines.push(Line::styled(text, theme::accent()));
+
+                let description =
+                    fit_text(&format!("    {}", perk.description), usize::from(width));
+                lines.push(Line::styled(description, theme::muted()));
+            }
+        }
+    }
+
+    lines
 }
 
 fn skill_line(name: &str, level: u32, percent: u32, bar_width: usize) -> Line<'static> {
@@ -111,10 +120,31 @@ fn progress_lines() -> Vec<Line<'static>> {
         .collect()
 }
 
-fn status_lines() -> Vec<Line<'static>> {
-    STATUSES
+/// Builds the active status rows from the live player state.
+fn status_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let statuses = &app.world.player.statuses;
+
+    if statuses.is_empty() {
+        return vec![Line::styled("(brak)", theme::muted())];
+    }
+
+    statuses
         .iter()
-        .map(|status| Line::from(Span::styled(*status, theme::delta(false))))
+        .map(|status| {
+            let text = format!(
+                "{} ({} {})",
+                status_name(status.kind),
+                status.remaining,
+                turns_label(status.remaining)
+            );
+            let style = if status.kind == StatusKind::Strength {
+                theme::delta(true)
+            } else {
+                theme::delta(false)
+            };
+
+            Line::styled(fit_text(&text, usize::from(width)), style)
+        })
         .collect()
 }
 
@@ -128,6 +158,28 @@ fn progress_bar(percent: u32, width: usize) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::sim::status::Status;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn draw(width: u16, height: u16, app: &App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+
+        terminal
+            .draw(|frame| crate::ui::render(frame, app))
+            .expect("headless draw");
+
+        let buffer = terminal.backend().buffer();
+
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
 
     #[test]
     fn progress_bar_splits_percentage() {
@@ -167,5 +219,58 @@ mod tests {
 
         assert_eq!(prefix_width(&single_digit), NAME_WIDTH + LEVEL_WIDTH);
         assert_eq!(prefix_width(&double_digit), NAME_WIDTH + LEVEL_WIDTH);
+    }
+
+    #[test]
+    fn skills_tab_shows_real_names_and_levels() {
+        let mut app = App::new(42, false);
+        app.world.skills.xp[SkillId::Combat.index()] = 80; // level 3
+
+        let text = draw(120, 40, &app);
+
+        assert!(text.contains("Walka wręcz"), "buffer was: {text:?}");
+        assert!(text.contains("Broń biała"), "buffer was: {text:?}");
+        assert!(text.contains("Lv 3"), "buffer was: {text:?}");
+    }
+
+    #[test]
+    fn unlocked_perks_appear_under_their_skill() {
+        let mut app = App::new(42, false);
+        let perk_name = content::skill(SkillId::Combat).perk[0].name.clone();
+
+        // Just below the perk threshold: hidden.
+        app.world.skills.xp[SkillId::Combat.index()] = 40; // level 2
+        let hidden = draw(120, 40, &app);
+        assert!(!hidden.contains(&perk_name), "buffer was: {hidden:?}");
+
+        // At the threshold: shown.
+        app.world.skills.xp[SkillId::Combat.index()] = 80; // level 3
+        let shown = draw(120, 40, &app);
+        assert!(shown.contains(&perk_name), "buffer was: {shown:?}");
+    }
+
+    #[test]
+    fn statuses_tab_shows_active_statuses() {
+        let mut app = App::new(42, false);
+        app.tab = SidebarTab::Statuses;
+        app.world.player.statuses = vec![
+            Status::new(StatusKind::Poison, 2),
+            Status::new(StatusKind::Strength, 1),
+        ];
+
+        let text = draw(120, 40, &app);
+
+        assert!(text.contains("Otrucie (2 tury)"), "buffer was: {text:?}");
+        assert!(text.contains("Siła (1 tura)"), "buffer was: {text:?}");
+    }
+
+    #[test]
+    fn empty_statuses_tab_says_none() {
+        let mut app = App::new(42, false);
+        app.tab = SidebarTab::Statuses;
+
+        let text = draw(120, 40, &app);
+
+        assert!(text.contains("(brak)"), "buffer was: {text:?}");
     }
 }

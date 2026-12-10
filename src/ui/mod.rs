@@ -21,6 +21,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::app::App;
+use crate::sim::status::StatusKind;
 
 /// Renders the current application state.
 pub fn render(frame: &mut Frame, app: &App) {
@@ -137,6 +138,31 @@ pub(crate) fn fit_text(text: &str, width: usize) -> String {
     fitted
 }
 
+/// Polish label for a status kind.
+///
+/// UI-only text lives here so the simulation stays free of rendered strings.
+pub(crate) fn status_name(kind: StatusKind) -> &'static str {
+    match kind {
+        StatusKind::Bleed => "Krwawienie",
+        StatusKind::Poison => "Otrucie",
+        StatusKind::Strength => "Siła",
+    }
+}
+
+/// Polish label for a count of turns, e.g. `1 tura`, `2 tury`, `5 tur`.
+pub(crate) fn turns_label(turns: u32) -> &'static str {
+    let last = turns % 10;
+    let hundreds = turns % 100;
+
+    if turns == 1 {
+        "tura"
+    } else if (2..=4).contains(&last) && !(12..=14).contains(&hundreds) {
+        "tury"
+    } else {
+        "tur"
+    }
+}
+
 pub(crate) fn panel(title: &str) -> Block<'static> {
     const NARROWEST_TITLE_WIDTH: usize = 20;
 
@@ -228,8 +254,8 @@ mod tests {
         assert!(text.contains("Skille"), "buffer was: {text:?}");
         assert!(text.contains("Poziom 1"), "buffer was: {text:?}");
         assert!(text.contains("HP 50/50"), "buffer was: {text:?}");
-        assert!(text.contains("MP 18/30"), "buffer was: {text:?}");
-        assert!(text.contains("XP 120/200"), "buffer was: {text:?}");
+        assert!(text.contains("MP 0/0"), "buffer was: {text:?}");
+        assert!(text.contains("XP 0/200"), "buffer was: {text:?}");
     }
 
     #[test]
@@ -250,8 +276,10 @@ mod tests {
     #[test]
     fn gauge_labels_are_uniform_and_high_contrast_at_minimum_size() {
         let mut app = App::new(42, false);
-        // Damage the hero so the HP bar has both filled and unfilled cells.
+        // Damage the hero so the HP bar has both filled and unfilled cells, and
+        // add partial skill XP so the XP bar has a filled run too.
         app.world.player.hp = 25;
+        app.world.skills.xp[crate::sim::skills::SkillId::Combat.index()] = 20;
 
         for (width, height) in [(100, 30), (120, 40)] {
             let mut terminal =
@@ -263,10 +291,10 @@ mod tests {
 
             let buffer = terminal.backend().buffer();
 
-            for (label, fill) in [
-                ("HP 25/50", theme::HP),
-                ("MP 18/30", theme::MP),
-                ("XP 120/200", theme::XP),
+            for (label, fill, has_fill) in [
+                ("HP 25/50", theme::HP, true),
+                ("MP 0/0", theme::MP, false),
+                ("XP 20/200", theme::XP, true),
             ] {
                 let (x, y) = find_text(buffer, label);
                 let first = &buffer[(x, y)];
@@ -297,10 +325,12 @@ mod tests {
                     .filter(|cell| cell.symbol() == "─")
                     .collect();
 
+                let expected_first = if has_fill { fill } else { theme::TRACK };
+
                 assert_eq!(
                     bar_cells.first().map(|cell| cell.fg),
-                    Some(fill),
-                    "{width}x{height} filled bar for {label:?}"
+                    Some(expected_first),
+                    "{width}x{height} first bar cell for {label:?}"
                 );
                 assert_eq!(
                     bar_cells.last().map(|cell| cell.fg),

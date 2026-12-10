@@ -11,6 +11,7 @@ xp = 5
 flee_hp_percent = 25
 noise_radius = 4
 color = "rat"
+on_hit = { status = "poison", chance = 35, turns = 3 }
 
 [[monsters]]
 id = "skeleton"
@@ -35,6 +36,7 @@ xp = 18
 flee_hp_percent = 20
 noise_radius = 5
 color = "ghoul"
+on_hit = { status = "bleed", chance = 50, turns = 3 }
 
 [[monsters]]
 id = "cultist"

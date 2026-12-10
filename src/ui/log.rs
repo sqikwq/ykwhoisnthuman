@@ -7,9 +7,10 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
-use crate::content::Effect;
+use crate::content::{self, Effect};
 use crate::sim::event::Event;
-use crate::ui::theme;
+use crate::sim::status::StatusKind;
+use crate::ui::{status_name, theme, turns_label};
 
 /// Maximum number of retained log lines.
 pub const MAX_LOG_LINES: usize = 50;
@@ -107,6 +108,12 @@ fn describe(event: &Event) -> (String, Style) {
                 .fg(theme::DELTA_NEG)
                 .add_modifier(Modifier::BOLD),
         ),
+        Event::PlayerDiedByStatus { kind } => (
+            format!("Giniesz od: {}.", status_name(*kind)),
+            Style::new()
+                .fg(theme::DELTA_NEG)
+                .add_modifier(Modifier::BOLD),
+        ),
         Event::Descended { floor } => (
             format!("Schodzisz na poziom {floor}."),
             Style::new().fg(theme::INFO),
@@ -135,6 +142,10 @@ fn describe(event: &Event) -> (String, Style) {
                 format!("Używasz {display_name}."),
                 Style::new().fg(theme::INFO),
             ),
+            Effect::Strength(_) => (
+                "Czujesz przypływ siły.".to_owned(),
+                Style::new().fg(theme::DELTA_POS),
+            ),
         },
         Event::ItemEquipped { display_name, .. } => (
             format!("Zakładasz {display_name}."),
@@ -143,6 +154,10 @@ fn describe(event: &Event) -> (String, Style) {
         Event::ItemDropped { display_name } => (
             format!("Upuszczasz {display_name}."),
             Style::new().fg(theme::MUTED),
+        ),
+        Event::ItemUnequipped { display_name, .. } => (
+            format!("Zdejmujesz {display_name}."),
+            Style::new().fg(theme::INFO),
         ),
         Event::ItemIdentified { real_name, .. } => (
             format!("Rozpoznajesz: {real_name}."),
@@ -159,6 +174,34 @@ fn describe(event: &Event) -> (String, Style) {
         Event::NothingHere => ("Nic tu nie ma.".to_owned(), Style::new().fg(theme::MUTED)),
         Event::NoEffect => (
             "Nic się nie dzieje.".to_owned(),
+            Style::new().fg(theme::MUTED),
+        ),
+        Event::SkillRaised { skill, level } => (
+            format!(
+                "Umiejętność {} osiąga poziom {level}.",
+                content::skill(*skill).name
+            ),
+            Style::new().fg(theme::XP),
+        ),
+        Event::StatusApplied { kind, turns } => (
+            format!(
+                "Status: {} ({} {}).",
+                status_name(*kind),
+                turns,
+                turns_label(*turns)
+            ),
+            Style::new().fg(if *kind == StatusKind::Strength {
+                theme::DELTA_POS
+            } else {
+                theme::DELTA_NEG
+            }),
+        ),
+        Event::StatusTicked { kind, damage } => (
+            format!("{} zabiera ci {damage} HP.", status_name(*kind)),
+            Style::new().fg(theme::DELTA_NEG),
+        ),
+        Event::StatusExpired { kind } => (
+            format!("{} mija.", status_name(*kind)),
             Style::new().fg(theme::MUTED),
         ),
     }
@@ -248,6 +291,50 @@ mod tests {
 
         assert_eq!(line.style.fg, Some(theme::DELTA_NEG));
         assert!(line.style.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn new_events_are_rendered_in_polish() {
+        use crate::sim::skills::SkillId;
+
+        let mut log = Log::new();
+
+        log.push_event(&Event::ItemUnequipped {
+            display_name: "Topór wojenny".to_owned(),
+            slot: crate::sim::item::Slot::Weapon,
+        });
+        log.push_event(&Event::SkillRaised {
+            skill: SkillId::Combat,
+            level: 3,
+        });
+        log.push_event(&Event::StatusApplied {
+            kind: StatusKind::Poison,
+            turns: 3,
+        });
+        log.push_event(&Event::StatusTicked {
+            kind: StatusKind::Bleed,
+            damage: 1,
+        });
+        log.push_event(&Event::StatusExpired {
+            kind: StatusKind::Strength,
+        });
+        log.push_event(&Event::PlayerDiedByStatus {
+            kind: StatusKind::Poison,
+        });
+
+        let texts: Vec<&str> = log.lines().iter().map(|line| line.text.as_str()).collect();
+
+        assert_eq!(
+            texts,
+            vec![
+                "Zdejmujesz Topór wojenny.",
+                "Umiejętność Walka wręcz osiąga poziom 3.",
+                "Status: Otrucie (3 tury).",
+                "Krwawienie zabiera ci 1 HP.",
+                "Siła mija.",
+                "Giniesz od: Otrucie.",
+            ]
+        );
     }
 
     #[test]

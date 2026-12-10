@@ -14,6 +14,7 @@ use crate::meta::{Profile, ProfileStore};
 use crate::save::SaveManager;
 use crate::sim::action::Action;
 use crate::sim::event::Event as SimEvent;
+use crate::sim::item::Slot;
 use crate::sim::world::World;
 use crate::ui::log::Log;
 use crate::ui::{self, theme};
@@ -66,9 +67,10 @@ pub struct App {
     /// Currently selected sidebar tab.
     pub tab: SidebarTab,
     /// Hero mana as `(current, maximum)`.
+    ///
+    /// Mana has no simulation backing yet, so this stays a `(0, 0)` placeholder
+    /// until a magic-resource system arrives.
     pub mp: (u32, u32),
-    /// Hero experience as `(current, maximum)`.
-    pub xp: (u32, u32),
     /// Recent, already-translated log entries.
     pub log: Log,
     /// Whether the inventory overlay is open.
@@ -102,8 +104,7 @@ impl App {
             world: World::new(seed),
             running: true,
             tab: SidebarTab::default(),
-            mp: (18, 30),
-            xp: (120, 200),
+            mp: (0, 0),
             log: initial_log(),
             inventory_open: false,
             inventory_selected: 0,
@@ -152,8 +153,7 @@ impl App {
             world,
             running: true,
             tab: SidebarTab::default(),
-            mp: (18, 30),
-            xp: (120, 200),
+            mp: (0, 0),
             log,
             inventory_open: false,
             inventory_selected: 0,
@@ -206,6 +206,10 @@ impl App {
                 KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
                 KeyCode::Char('e') | KeyCode::Enter => self.activate_selected(),
                 KeyCode::Char('d') => self.drop_selected(),
+                KeyCode::Char('b') => self.unequip(Slot::Weapon),
+                KeyCode::Char('p') => self.unequip(Slot::Armor),
+                KeyCode::Char('a') => self.unequip(Slot::Accessory),
+                KeyCode::Char('r') => self.unequip(Slot::Ring),
                 _ => {}
             }
             return;
@@ -334,6 +338,12 @@ impl App {
         }
 
         self.apply(Action::Drop(index));
+        self.clamp_selection();
+    }
+
+    /// Removes the item worn in `slot` back into the inventory.
+    fn unequip(&mut self, slot: Slot) {
+        self.apply(Action::Unequip(slot));
         self.clamp_selection();
     }
 
@@ -484,8 +494,7 @@ mod tests {
         assert_eq!(app.world.player.hp, app.world.player.max_hp);
         assert!(app.running);
         assert_eq!(app.tab, SidebarTab::Skills);
-        assert_eq!(app.mp, (18, 30));
-        assert_eq!(app.xp, (120, 200));
+        assert_eq!(app.mp, (0, 0));
     }
 
     #[test]
@@ -630,7 +639,9 @@ mod tests {
 
         let mut app = App::new(11, true);
         app.world.player.hp = 0;
-        app.world.state = GameState::Dead { killer: "Kultysta" };
+        app.world.state = GameState::Dead {
+            cause: crate::sim::world::Cause::Monster("Kultysta"),
+        };
         app.log.push("Giniesz z rąk: Kultysta.", theme::text());
 
         let turn = app.world.turn;
@@ -751,7 +762,9 @@ mod tests {
 
         let mut app = App::open(0, false, &save, false).expect("open succeeds");
         app.world.player.hp = 0;
-        app.world.state = GameState::Dead { killer: "Ghul" };
+        app.world.state = GameState::Dead {
+            cause: crate::sim::world::Cause::Monster("Ghul"),
+        };
         app.apply(Action::Wait);
 
         assert!(!dir.path().join("save.json").exists());
@@ -825,6 +838,38 @@ mod tests {
     }
 
     #[test]
+    fn inventory_unequip_keys_remove_worn_gear() {
+        let mut app = App::new(4, false);
+        app.world.player.equipment.weapon = Some("war_axe");
+        app.world.player.equipment.ring = Some("ring_protection");
+
+        app.handle_event(press(KeyCode::Char('i')));
+        app.handle_event(press(KeyCode::Char('b')));
+        assert_eq!(app.world.player.equipment.weapon, None);
+        assert!(
+            app.world
+                .player
+                .inventory
+                .iter()
+                .any(|item| item.template_id == "war_axe")
+        );
+
+        app.handle_event(press(KeyCode::Char('r')));
+        assert_eq!(app.world.player.equipment.ring, None);
+        assert!(
+            app.world
+                .player
+                .inventory
+                .iter()
+                .any(|item| item.template_id == "ring_protection")
+        );
+
+        // Quitting still works while the overlay is open.
+        app.handle_event(press(KeyCode::Char('q')));
+        assert!(!app.running);
+    }
+
+    #[test]
     fn open_inventory_blocks_movement_and_waiting() {
         let mut app = App::new(6, false);
         let turn = app.world.turn;
@@ -856,7 +901,9 @@ mod tests {
         assert!(profile.known_items.contains("potion_healing"));
 
         app.world.player.hp = 0;
-        app.world.state = GameState::Dead { killer: "Ghul" };
+        app.world.state = GameState::Dead {
+            cause: crate::sim::world::Cause::Monster("Ghul"),
+        };
         app.handle_event(press(KeyCode::Char('r')));
 
         assert!(!app.world.is_dead());
