@@ -19,10 +19,10 @@ balans**; od tego miejsca zaczynaj pracę.
 |---|---|
 | Data | 2026-12-11 |
 | Branch | `laptop` |
-| Ostatni commit | `a0e0ff2` |
+| Ostatni commit | `8d6166a` |
 | Etapy ukończone | M0, M1, M2, M3, M4, M5, M6 |
 | Następny etap | M7 — Zawartość i balans |
-| Testy | **242 passed**, 0 failed |
+| Testy | **251 passed**, 0 failed |
 | CI | zielone: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build`, `cargo test` |
 | Toolchain | Rust **1.88.0** (`rust-toolchain.toml`, komponenty `rustfmt`, `clippy`) |
 
@@ -53,9 +53,12 @@ Katalog zapisu (`SaveManager::default_dir` → `resolve_dir`):
 5. ostateczny fallback: bieżący katalog `.` (bez podkatalogu).
 
 W tym katalogu leżą `save.json` (żywa próba, JSON v2) i `profile.json` (trwały profil v2).
-Uszkodzony `save.json` trafia do `save.corrupt-{timestamp}.json`; uszkodzony profil jest ignorowany.
+Uszkodzony `save.json` trafia do `save.corrupt-{timestamp}.json`, a uszkodzony
+`profile.json` do `profile.corrupt-{timestamp}.json`; w obu przypadkach `load`
+zwraca błąd, a `App` loguje ostrzeżenie i startuje dalej (profil: domyślny).
 Zapisy v1 (bez umiejętności/statusów) migrują przy wczytaniu do v2 z domyślnymi
-wartościami; profil v1 migruje do v2 z domyślnymi rekordami, insightami i ulepszeniami.
+wartościami; profil v0/v1 migruje do v2 z domyślnymi rekordami, insightami i
+ulepszeniami, a profil o wersji przyszłej (> 2) jest odrzucany.
 
 ## 5. Sterowanie (stan faktyczny w `src/app.rs`)
 
@@ -171,10 +174,14 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
   `best_kills`, `total_kills`, `insights`, `upgrades` i `last_run`
   (`depth`/`kills`/`turns`/`insights_earned`/`seed`/stabilny `cause`).
   `insights_earned = (depth + kills/2).max(1)`, koszt poziomu `L` to
-  `cost * (L+1)`. `Profile::bonuses()` sumuje zakupione ulepszenia do
-  `sim::progression::Bonuses`, a `World::new_with` dodaje je do startowych
-  statystyk. Śmierć raz na próbę nagrywa `record_run` (flaga `run_recorded`);
-  `death_report` zasila ekran śmierci, a `last_run` panel „Od ostatniej próby”.
+  `cost * (L+1)` (arytmetyka saturująca). `Profile::bonuses()` sumuje zakupione
+  ulepszenia do `sim::progression::Bonuses`, a `World::new_with` dodaje je do
+  startowych statystyk. Śmierć raz na próbę nagrywa `record_run` (flaga
+  `run_recorded` ustawiana po potwierdzeniu `GameState::Dead`); `death_report`
+  zasila ekran śmierci (razem z odblokowanymi perkami), a `last_run` panel
+  „Od ostatniej próby”. `App::open` bierze seed z wczytanego `world.seed`, a
+  `restart` liczy od `world.seed + 1`, więc raport pokazuje faktyczny seed próby.
+  Profil odrzuca wersje przyszłe i przenosi uszkodzony dokument do backupu.
 - **Identyfikacja:** `World::display_name(id)` zwraca prawdziwą nazwę dla `identified`
   i całej broni/pancerza, a dla niezidentyfikowanych mikstur/zwojów deterministyczny
   `disguises`; `World::new_with` przenosi `known_items` (i bonusy) z profilu.
@@ -216,7 +223,7 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - **`World::new`, `World::new_known` i `App::new` są `#[cfg(test)]`** — produkcyjnie `World::new_with` / `App::open`.
 - **`?` ekran pomocy** — planowany w M8; obecnie nieobsługiwany w `app.rs`.
 - **`content::skill(SkillId)`** — jedyny wyjątek od „content nie zna sim”; `content` importuje czysty `SkillId`. Nie dokładać tam logiki.
-- **Migracje zapisu i profilu** — save v1→v2 i profil v1→v2 obsłużone; przyszłe wersje dodawać w `migrate`/`load` z testem.
+- **Migracje zapisu i profilu** — save v1→v2 oraz profil v0/v1→v2 obsłużone; profil o wersji przyszłej (> 2) jest odrzucany, a uszkodzony dokument przenoszony do `profile.corrupt-*.json` i raportowany. Przyszłe wersje dodawać w `migrate`/`load` z testem.
 
 ## 10. Następny etap M7 — plan wykonania
 
@@ -251,13 +258,17 @@ cargo test
 
 | Sprawdzenie | Komenda | Oczekiwany wynik |
 |---|---|---|
-| Wszystkie testy | `cargo test` | **242 passed**, 0 failed |
+| Wszystkie testy | `cargo test` | **251 passed**, 0 failed |
 | Sweep 1000 seedów (mapy) | `cargo test thousand_seeds_are_connected_and_have_one_stairs` | ok |
 | Sweep 1000 seedów (potwory) | `cargo test thousand_seeds_spawn_valid_monsters_on_three_floors` | ok |
 | Sweep 1000 seedów (itemy) | `cargo test thousand_seeds_spawn_valid_items_on_three_floors` | ok |
 | Roundtrip zapisu v2 | `cargo test save::tests::roundtrip_preserves_the_run_state` | ok |
 | Migracja v1→v2 i odrzucenie v3 | `cargo test save::tests::version_` | ok |
 | Profil v2 i migracja | `cargo test meta::profile::tests::profile_v2` oraz `version_one_profile` | ok |
+| Profil: v0/v2, v3, korupcja | `cargo test meta::profile::tests::` (`missing_version`, `version_two`, `future_profile`, `corrupt_profile`, `unreadable_profile`) | ok |
+| Seed po wznowieniu | `cargo test app::tests::resuming_uses_the_saved_seed` | ok |
+| Ostrzeżenie o profilu | `cargo test app::tests::open_warns_when_the_profile_is_corrupt` | ok |
+| Perki na ekranie śmierci | `cargo test ui::death_screen::tests::death_screen_lists_unlocked_perks` | ok |
 | Insighty i rekordy | `cargo test meta::profile::tests::record_run` | ok |
 | Zakup i bonusy | `cargo test meta::profile::tests::buy` oraz `bonuses_sum` | ok |
 | Bonusy startowe | `cargo test sim::world::tests::meta_bonuses` | ok |
@@ -271,4 +282,4 @@ cargo test
 | PTY smoke | ręcznie: `cargo run -- --seed 1 --new --save-dir /tmp/ykw-smoke`, zagraj turę, wyjdź `q` | terminal wraca do normalnego trybu, brak paniki |
 
 Uwaga: `cargo run` jest interaktywne (TUI) — agent nie uruchamia go w testach.
-Liczbę 242 weryfikuje sama komenda `cargo test`.
+Liczbę 251 weryfikuje sama komenda `cargo test`.

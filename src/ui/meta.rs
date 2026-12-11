@@ -17,8 +17,14 @@ use crate::ui::{fit_text, panel, theme};
 
 /// Preferred popup width in columns.
 const WIDTH: u16 = 62;
-/// Preferred popup height in rows: header, three two-line upgrades, and footer.
-const HEIGHT: u16 = 11;
+
+/// Preferred height: border, header, blank spacer, two rows per upgrade, footer.
+fn popup_height() -> u16 {
+    let upgrades = u16::try_from(content::upgrades().upgrade.len()).unwrap_or(u16::MAX);
+
+    // 2 border + 1 header + 1 spacer + 2 per upgrade + 1 footer.
+    5u16.saturating_add(upgrades.saturating_mul(2))
+}
 
 /// Renders the upgrade popup over `area`.
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
@@ -28,7 +34,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     let popup = area.centered(
         Constraint::Length(WIDTH.min(area.width)),
-        Constraint::Length(HEIGHT.min(area.height)),
+        Constraint::Length(popup_height().min(area.height)),
     );
     frame.render_widget(Clear, popup);
 

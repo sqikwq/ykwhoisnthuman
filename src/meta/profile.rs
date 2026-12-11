@@ -5,15 +5,17 @@
 //! and permanent upgrades earned along the way. It is stored next to the run
 //! save and written atomically, so a crash never truncates it.
 //!
-//! A missing or corrupt profile falls back to the empty default instead of
-//! breaking the game.
+//! A missing profile falls back to the empty default. A corrupt one is moved
+//! to a timestamped backup and reported, so the caller can warn and start with
+//! a fresh profile instead of silently losing the reason.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 use crate::content;
@@ -25,6 +27,8 @@ pub const PROFILE_VERSION: u32 = 2;
 const PROFILE_FILE: &str = "profile.json";
 /// Temporary file used for the atomic rename.
 const PROFILE_TMP: &str = "profile.json.tmp";
+/// Prefix used when moving an unreadable profile aside.
+const PROFILE_CORRUPT_PREFIX: &str = "profile.corrupt-";
 
 /// Run-independent player knowledge and meta-progression.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +101,11 @@ pub fn insights_earned(depth: u32, kills: u32) -> u32 {
     (depth + kills / 2).max(1)
 }
 
+/// Price of upgrading from `level` to the next level, saturating on overflow.
+fn level_cost(cost: u32, level: u32) -> u32 {
+    cost.saturating_mul(level.saturating_add(1))
+}
+
 /// Meta-progression summary returned after a run is recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeathReport {
@@ -150,7 +159,7 @@ impl Profile {
         let template = content::upgrade(id)?;
         let level = self.upgrade_level(id);
 
-        (level < template.max_level).then(|| template.cost * (level + 1))
+        (level < template.max_level).then(|| level_cost(template.cost, level))
     }
 
     /// Sums the bonuses of every purchased upgrade.
@@ -194,7 +203,7 @@ impl Profile {
             return Err(BuyError::Locked);
         }
 
-        if self.insights < template.cost * (level + 1) {
+        if self.insights < level_cost(template.cost, level) {
             return Err(BuyError::NotEnoughInsights);
         }
 
@@ -210,7 +219,9 @@ impl Profile {
         };
         let level = self.upgrade_level(id);
 
-        self.insights -= template.cost * (level + 1);
+        self.insights = self
+            .insights
+            .saturating_sub(level_cost(template.cost, level));
         self.upgrades.insert(id.to_owned(), level + 1);
 
         Ok(())
@@ -252,7 +263,12 @@ impl ProfileStore {
         Self { dir: dir.into() }
     }
 
-    /// Loads the profile, or the empty default when it is missing or corrupt.
+    /// Loads the profile, or the empty default when it is missing.
+    ///
+    /// A version newer than [`PROFILE_VERSION`] is rejected, while older
+    /// documents (including a missing `version`, read as v1) migrate in place
+    /// by filling defaults. A corrupt document is moved to a timestamped backup
+    /// and reported; an unreadable file is reported as an error.
     pub fn load(&self) -> Result<Profile> {
         let path = self.dir.join(PROFILE_FILE);
 
@@ -265,14 +281,27 @@ impl ProfileStore {
         };
 
         match serde_json::from_str::<Profile>(&data) {
-            // v1 documents lack every meta field; serde defaults fill them in,
-            // so the only migration step is bumping the version marker.
             Ok(mut profile) => {
+                // A missing version field deserializes as 0; treat it as v1.
+                let version = profile.version.max(1);
+
+                if version > PROFILE_VERSION {
+                    return Err(anyhow!(
+                        "unsupported profile version {version} (supported 1..={PROFILE_VERSION})"
+                    ));
+                }
+
                 profile.version = PROFILE_VERSION;
                 Ok(profile)
             }
-            // A corrupt profile must never prevent the game from starting.
-            Err(_) => Ok(Profile::new()),
+            Err(error) => {
+                let backup = backup_corrupt_profile(&path)?;
+                Err(anyhow!(
+                    "corrupt profile file {}: {error} (moved to {})",
+                    path.display(),
+                    backup.display()
+                ))
+            }
         }
     }
 
@@ -290,6 +319,28 @@ impl ProfileStore {
 
         Ok(())
     }
+}
+
+/// Moves an unreadable profile aside without overwriting earlier backups.
+fn backup_corrupt_profile(path: &Path) -> Result<PathBuf> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+
+    let mut candidate = dir.join(format!("{PROFILE_CORRUPT_PREFIX}{secs}.json"));
+    let mut counter = 1;
+
+    while candidate.exists() {
+        candidate = dir.join(format!("{PROFILE_CORRUPT_PREFIX}{secs}-{counter}.json"));
+        counter += 1;
+    }
+
+    fs::rename(path, &candidate)
+        .with_context(|| format!("back up corrupt profile to {}", candidate.display()))?;
+
+    Ok(candidate)
 }
 
 #[cfg(test)]
@@ -392,13 +443,83 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_profile_falls_back_to_default() {
+    fn corrupt_profile_is_backed_up_and_reported() {
         let dir = TempDir::new("profile-corrupt");
         let store = ProfileStore::new(dir.path());
         fs::write(dir.path().join(PROFILE_FILE), "{ broken").expect("write corrupt profile");
 
-        let profile = store.load().expect("corrupt profile must not fail");
-        assert!(profile.known_items.is_empty());
+        let error = store.load().expect_err("corrupt profile must fail");
+        assert!(error.to_string().contains("corrupt"), "error was {error}");
+
+        let backups: Vec<_> = fs::read_dir(dir.path())
+            .expect("read dir")
+            .map(|entry| entry.expect("entry").file_name())
+            .filter(|name| name.to_string_lossy().starts_with(PROFILE_CORRUPT_PREFIX))
+            .collect();
+
+        assert_eq!(backups.len(), 1, "backups were {backups:?}");
+        assert!(!dir.path().join(PROFILE_FILE).exists());
+    }
+
+    #[test]
+    fn unreadable_profile_returns_an_error() {
+        let dir = TempDir::new("profile-unreadable");
+        let store = ProfileStore::new(dir.path());
+        // A directory cannot be read as a file; load must report, not panic.
+        fs::create_dir_all(dir.path().join(PROFILE_FILE)).expect("create blocking directory");
+
+        assert!(store.load().is_err());
+    }
+
+    #[test]
+    fn missing_version_migrates_as_v1() {
+        let dir = TempDir::new("profile-v0");
+        let store = ProfileStore::new(dir.path());
+        fs::write(
+            dir.path().join(PROFILE_FILE),
+            r#"{"known_items":["potion_healing"]}"#,
+        )
+        .expect("write v0 profile");
+
+        let profile = store.load().expect("v0 migrates");
+
+        assert_eq!(profile.version, PROFILE_VERSION);
+        assert!(profile.known_items.contains("potion_healing"));
+        assert_eq!(profile.runs, 0);
+    }
+
+    #[test]
+    fn version_two_profile_loads_unchanged() {
+        let dir = TempDir::new("profile-v2-load");
+        let store = ProfileStore::new(dir.path());
+        fs::write(
+            dir.path().join(PROFILE_FILE),
+            r#"{"version":2,"known_items":[],"runs":4,"best_depth":6,"best_kills":3,"total_kills":12,"insights":9,"upgrades":{"vitality":1},"last_run":null}"#,
+        )
+        .expect("write v2 profile");
+
+        let profile = store.load().expect("v2 loads");
+
+        assert_eq!(profile.version, PROFILE_VERSION);
+        assert_eq!(profile.runs, 4);
+        assert_eq!(profile.best_depth, 6);
+        assert_eq!(profile.best_kills, 3);
+        assert_eq!(profile.total_kills, 12);
+        assert_eq!(profile.insights, 9);
+        assert_eq!(profile.upgrade_level("vitality"), 1);
+    }
+
+    #[test]
+    fn future_profile_version_is_rejected() {
+        let dir = TempDir::new("profile-v3");
+        let store = ProfileStore::new(dir.path());
+        fs::write(dir.path().join(PROFILE_FILE), r#"{"version":3}"#).expect("write v3 profile");
+
+        let error = store.load().expect_err("v3 must be rejected");
+        let text = error.to_string();
+
+        assert!(text.contains("version"), "error was {text}");
+        assert!(text.contains('3'), "error was {text}");
     }
 
     #[test]
@@ -517,6 +638,18 @@ mod tests {
         assert_eq!(profile.insights, 1);
 
         assert_eq!(profile.buy("vitality"), Err(BuyError::NotEnoughInsights));
+    }
+
+    #[test]
+    fn buy_succeeds_with_exactly_enough_insights() {
+        let mut profile = Profile::new();
+        profile.insights = 2;
+
+        assert_eq!(profile.can_buy("vitality"), Ok(()));
+        profile.buy("vitality").expect("exact balance buys");
+
+        assert_eq!(profile.insights, 0);
+        assert_eq!(profile.upgrade_level("vitality"), 1);
     }
 
     #[test]

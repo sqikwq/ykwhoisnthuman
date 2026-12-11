@@ -8,7 +8,7 @@ Ukończone etapy M0–M6: szkielet projektu, layout Preset A, mapa z FOV i kamer
 walka z AI, przedmioty i ekwipunek, umiejętności, perki i statusy oraz
 meta-progresja (insighty, rekordy, drzewko ulepszeń, raport śmierci). Następny
 etap to M7 — zawartość i balans.
-Stan: 242 testy, CI zielone (`fmt`, `clippy -D warnings`, `build`, `test`).
+Stan: 251 testów, CI zielone (`fmt`, `clippy -D warnings`, `build`, `test`).
 
 ## Szybki start
 

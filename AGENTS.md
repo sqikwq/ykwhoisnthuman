@@ -56,8 +56,10 @@ przycinane po znakach UTF-8 z `…`, więc nic nie wychodzi poza panel
 (przy 100×30 nie ma linii `Zabójstwa`). Po śmierci cały ekran zastępuje
 `ui/death_screen.rs`, który pokazuje przyczynę z `GameState::Dead { cause }`,
 piętro, tury, zabójstwa, seed oraz raport meta z `app.death_report` (zdobyte
-insighty, rekordy piętra/zabójstw z „(nowy rekord!)”, numer próby). Klawisz `m`
-otwiera overlay ulepszeń także po śmierci — jest rysowany nad ekranem śmierci.
+insighty, rekordy piętra/zabójstw z „(nowy rekord!)”, numer próby) i listę
+odblokowanych w próbie perków (`Perki: …`, przycinana, pomijana gdy brak).
+Klawisz `m` otwiera overlay ulepszeń także po śmierci — jest rysowany nad
+ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades()`.
 
 ## Architektura symulacji (sim)
 
@@ -219,13 +221,16 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
 - `profile.json` (`PROFILE_VERSION = 2`) jest niezależny od próby i trzyma:
   `known_items`, `runs`, `best_depth`, `best_kills`, `total_kills`, `insights`,
   `upgrades` (`BTreeMap<id, poziom>`), `last_run` (`depth`, `kills`, `turns`,
-  `insights_earned`, `seed`, stabilny `cause`) oraz `version`. Migracja v1→v2 to
-  wyłącznie domyślne wartości nowych pól + podbicie wersji. Identyfikacja
-  (`ItemIdentified { id, .. }`) dopisuje id i zapisuje profil atomowo;
-  `World::new_with(seed, &known_items, profile.bonuses())` przenosi wiedzę i
-  bonusy do nowej próby.
+  `insights_earned`, `seed`, stabilny `cause`) oraz `version`. Migracja v0/v1→v2
+  to domyślne wartości nowych pól + podbicie wersji; wersja przyszła
+  (`> PROFILE_VERSION`) jest odrzucana błędem. Uszkodzony albo nieczytelny
+  dokument trafia do `profile.corrupt-{timestamp}.json` (bez nadpisywania) i
+  `load` zwraca `Err`; `App::open` loguje wtedy ostrzeżenie i startuje z
+  domyślnym profilem. Identyfikacja (`ItemIdentified { id, .. }`) dopisuje id i
+  zapisuje profil atomowo; `World::new_with(seed, &known_items,
+  profile.bonuses())` przenosi wiedzę i bonusy do nowej próby.
 - Insight to waluta meta: `insights_earned = (depth + kills / 2).max(1)`, a koszt
-  poziomu `L` (0-based) to `cost * (L + 1)`. Drzewko z `content/upgrades.toml`
+  poziomu `L` (0-based) to `cost * (L + 1)` liczone saturująco (`level_cost`). Drzewko z `content/upgrades.toml`
   (`vitality` → `might`/`warding`) jest walidowane przy starcie (unikalne id,
   `max_level >= 1`, `cost >= 1`, niepuste teksty, co najmniej jeden niezerowy
   bonus, istniejący prerekwizyt). `Profile::can_buy`/`buy` zwracają `BuyError`
@@ -235,9 +240,14 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
 - Śmierć raz na próbę: `App::apply` po `GameState::Dead` kasuje `save.json` i —
   jeśli `run_recorded` jeszcze nie ustawione — woła `profile.record_run` z
   bieżącym piętrem, zabójstwami, turami i seedem, ustawia `death_report` i
-  zapisuje profil. `Cause::Monster` mapuje się na `"monster"`, a
-  `Cause::Status(kind)` na `"status:<kind.id()>"`. Flaga `run_recorded` resetuje
-  się przy `open`/`restart`, więc kolejne `apply` nie naliczają próby dwa razy.
+  zapisuje profil. Flaga `run_recorded` jest ustawiana dopiero po potwierdzeniu
+  `GameState::Dead` i resetuje się przy `open`/`restart`, więc kolejne `apply`
+  nie naliczają próby dwa razy. `Cause::Monster` mapuje się na `"monster"`, a
+  `Cause::Status(kind)` na `"status:<kind.id()>"`.
+- Seed próby: `App::open` ustawia `self.seed` z wczytanego `world.seed` (CLI
+  `--seed` liczy się tylko dla nowej próby), a `restart` startuje od
+  `self.world.seed + 1`. Ekran śmierci czyta `world.seed`, więc raport zawsze
+  pokazuje faktyczny seed próby.
 
 ## Konwencje
 

@@ -374,6 +374,34 @@ mod tests {
     }
 
     #[test]
+    fn progress_tab_with_deltas_fits_the_minimum_terminal() {
+        let mut app = App::new(42, false);
+        app.tab = SidebarTab::Progress;
+        app.world.floor = 12;
+        app.world.kills = 34;
+        app.world.turn = 1234;
+        app.profile.best_depth = 15;
+        app.profile.last_run = Some(crate::meta::RunRecord {
+            depth: 9,
+            kills: 40,
+            turns: 1000,
+            insights_earned: 20,
+            seed: 1,
+            cause: "monster".to_owned(),
+        });
+
+        let text = draw(100, 30, &app);
+
+        assert!(text.contains("Piętro: 12 ▲ (+3)"), "buffer was: {text:?}");
+        assert!(
+            text.contains("Zabójstwa: 34 ▼ (-6)"),
+            "buffer was: {text:?}"
+        );
+        assert!(text.contains("Tury: 1234 ▲ (+234)"), "buffer was: {text:?}");
+        assert!(text.contains("Rekord piętra: 15"), "buffer was: {text:?}");
+    }
+
+    #[test]
     fn progress_tab_omits_the_arrow_when_unchanged() {
         let mut app = App::new(42, false);
         app.tab = SidebarTab::Progress;

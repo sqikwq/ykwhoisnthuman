@@ -11,9 +11,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::app::App;
+use crate::content;
 use crate::meta::DeathReport;
-use crate::sim::world::{Cause, GameState};
-use crate::ui::{panel, status_name, theme};
+use crate::sim::skills::SkillId;
+use crate::sim::world::{Cause, GameState, World};
+use crate::ui::{fit_text, panel, status_name, theme};
 
 /// Popup width in columns, clamped to the terminal.
 const WIDTH: u16 = 48;
@@ -53,7 +55,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(format!("Piętro: {}", app.world.floor)),
         Line::from(format!("Tury: {}", app.world.turn)),
         Line::from(format!("Zabójstwa: {}", app.world.kills)),
-        Line::from(format!("Seed: {}", app.seed)),
+        Line::from(format!("Seed: {}", app.world.seed)),
         Line::from(""),
         Line::styled(
             "r — nowa próba, m — ulepszenia, q — wyjście",
@@ -62,7 +64,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     ];
 
     if let Some(report) = &app.death_report {
-        lines.splice(7..7, report_lines(report));
+        let width = usize::from(popup.width.saturating_sub(2));
+        lines.splice(7..7, report_lines(report, &app.world, width));
     }
 
     let paragraph = Paragraph::new(lines)
@@ -75,7 +78,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Builds the meta-progression report block shown between the run facts and the
 /// key hints.
-fn report_lines(report: &DeathReport) -> Vec<Line<'static>> {
+fn report_lines(report: &DeathReport, world: &World, width: usize) -> Vec<Line<'static>> {
     let mut depth = vec![Span::styled(
         format!("Rekord piętra: {}", report.best_depth),
         theme::text(),
@@ -92,7 +95,7 @@ fn report_lines(report: &DeathReport) -> Vec<Line<'static>> {
         kills.push(Span::styled(" (nowy rekord!)", theme::delta(true)));
     }
 
-    vec![
+    let mut lines = vec![
         Line::styled(
             format!(
                 "Zdobyte insighty: +{} (razem {})",
@@ -103,12 +106,38 @@ fn report_lines(report: &DeathReport) -> Vec<Line<'static>> {
         Line::from(depth),
         Line::from(kills),
         Line::from(format!("Próba: {}", report.runs)),
-    ]
+    ];
+
+    let perks = unlocked_perk_names(world);
+    if !perks.is_empty() {
+        lines.push(Line::styled(
+            fit_text(&format!("Perki: {}", perks.join(", ")), width),
+            theme::accent(),
+        ));
+    }
+
+    lines
+}
+
+/// Collects the display names of every perk unlocked during the run.
+fn unlocked_perk_names(world: &World) -> Vec<String> {
+    let mut names = Vec::new();
+
+    for skill in SkillId::ALL {
+        for perk in &content::skill(skill).perk {
+            if world.skills.has_perk(skill, perk.level) {
+                names.push(perk.name.clone());
+            }
+        }
+    }
+
+    names
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::skills::SkillId;
     use crate::sim::status::StatusKind;
     use crate::sim::world::{Cause, GameState};
     use ratatui::Terminal;
@@ -231,6 +260,24 @@ mod tests {
             "buffer was: {text:?}"
         );
         assert!(text.contains("Próba: 2"), "buffer was: {text:?}");
+        assert!(
+            !text.contains("Perki:"),
+            "no perk line without unlocked perks: {text:?}"
+        );
+    }
+
+    #[test]
+    fn death_screen_lists_unlocked_perks() {
+        let mut app = dead_app();
+        app.death_report = Some(report());
+        // Level 3 unlocks the first perk of Combat.
+        app.world.skills.xp[SkillId::Combat.index()] = 80;
+        let perk = crate::content::skill(SkillId::Combat).perk[0].name.clone();
+
+        let text = draw_at(100, 30, &app);
+
+        assert!(text.contains("Perki:"), "buffer was: {text:?}");
+        assert!(text.contains(&perk), "buffer was: {text:?}");
     }
 
     #[test]

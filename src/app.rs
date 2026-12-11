@@ -135,10 +135,17 @@ impl App {
     /// warning and falls back to a new run instead of aborting the process.
     pub fn open(seed: u64, debug: bool, save: &SaveManager, fresh: bool) -> anyhow::Result<Self> {
         let profile_store = ProfileStore::new(save.dir().to_path_buf());
-        let profile = profile_store.load().unwrap_or_else(|_| Profile::new());
+        let mut warnings = Vec::new();
+
+        let profile = match profile_store.load() {
+            Ok(profile) => profile,
+            Err(_) => {
+                warnings.push("Nie udało się wczytać profilu. Postępy meta zostaną utracone.");
+                Profile::new()
+            }
+        };
         let bonuses = profile.bonuses();
 
-        let mut warning = None;
         let world = if fresh {
             // `--new` drops the previous run so the next session cannot resume it.
             let _ = save.delete();
@@ -148,7 +155,7 @@ impl App {
                 Ok(Some(world)) => world,
                 Ok(None) => World::new_with(seed, &profile.known_items, bonuses),
                 Err(_) => {
-                    warning = Some("Nie udało się wczytać zapisu. Zaczynasz od nowa.");
+                    warnings.push("Nie udało się wczytać zapisu. Zaczynasz od nowa.");
                     World::new_with(seed, &profile.known_items, bonuses)
                 }
             }
@@ -156,12 +163,13 @@ impl App {
 
         let mut log = initial_log();
 
-        if let Some(text) = warning {
+        for text in warnings {
             log.push(text, ratatui::style::Style::new().fg(theme::DELTA_NEG));
         }
 
         let mut app = Self {
-            seed,
+            // The run's own seed wins: resuming a save must keep its dungeon.
+            seed: world.seed,
             show_debug: debug,
             world,
             running: true,
@@ -323,11 +331,11 @@ impl App {
         if self.run_recorded {
             return;
         }
-        self.run_recorded = true;
 
         let GameState::Dead { cause } = self.world.state else {
             return;
         };
+        self.run_recorded = true;
 
         let record = RunRecord::new(
             self.world.floor,
@@ -495,7 +503,7 @@ impl App {
 
     /// Starts a fresh run on the next seed, keeping UI preferences and profile.
     fn restart(&mut self) {
-        self.seed = self.seed.wrapping_add(1);
+        self.seed = self.world.seed.wrapping_add(1);
         self.world = World::new_with(self.seed, &self.profile.known_items, self.profile.bonuses());
         self.log = initial_log();
         self.inventory_open = false;
@@ -820,6 +828,62 @@ mod tests {
             "log was: {:?}",
             log_texts(&app)
         );
+    }
+
+    #[test]
+    fn open_warns_when_the_profile_is_corrupt() {
+        let dir = TempDir::new("app-profile-corrupt");
+        let save = SaveManager::new(dir.path());
+        std::fs::write(dir.path().join("profile.json"), "{ broken").expect("write corrupt profile");
+
+        let app = App::open(3, false, &save, true).expect("open still succeeds");
+
+        assert_eq!(app.profile, Profile::new());
+        assert!(
+            log_texts(&app)
+                .iter()
+                .any(|line| line.contains("Nie udało się wczytać profilu")),
+            "log was: {:?}",
+            log_texts(&app)
+        );
+        assert!(
+            std::fs::read_dir(dir.path())
+                .expect("read dir")
+                .flatten()
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("profile.corrupt-")),
+            "corrupt profile must be backed up"
+        );
+    }
+
+    #[test]
+    fn resuming_uses_the_saved_seed_and_restart_advances_it() {
+        let dir = TempDir::new("app-seed-resume");
+        let save = SaveManager::new(dir.path());
+        let mut world = World::new_known(123, &std::collections::BTreeSet::new());
+        world.turn = 4;
+        save.save(&world).expect("seed save");
+
+        let mut app = App::open(0, false, &save, false).expect("open succeeds");
+        assert_eq!(app.seed, 123, "the saved run seed wins over the CLI seed");
+        assert_eq!(app.world.seed, 123);
+
+        kill(&mut app, Cause::Monster("Ghul"));
+        app.apply(Action::Wait);
+
+        let record = ProfileStore::new(dir.path())
+            .load()
+            .expect("profile loads")
+            .last_run
+            .expect("run recorded");
+        assert_eq!(record.seed, 123, "the report must carry the real seed");
+
+        app.handle_event(press(KeyCode::Char('r')));
+
+        assert_eq!(app.seed, 124);
+        assert_eq!(app.world.seed, 124);
     }
 
     #[test]
