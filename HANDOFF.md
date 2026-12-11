@@ -20,7 +20,7 @@ zagłady. Od tego miejsca zaczynaj pracę.
 |---|---|
 | Data | 2026-12-11 |
 | Branch | `laptop` |
-| Ostatni commit | `8d6166a` |
+| Ostatni commit | `8924809` |
 | Etapy ukończone | M0, M1, M2, M3, M4, M5, M6 |
 | Następny etap | M7 — Zawartość i balans (biomy: 1/4 gotowe) |
 | Testy | **271 passed**, 0 failed |
