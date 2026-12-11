@@ -10,12 +10,12 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 
 use crate::content::{self, ItemKind};
-use crate::meta::{Profile, ProfileStore};
+use crate::meta::{DeathReport, Profile, ProfileStore, RunRecord};
 use crate::save::SaveManager;
 use crate::sim::action::Action;
 use crate::sim::event::Event as SimEvent;
 use crate::sim::item::Slot;
-use crate::sim::world::World;
+use crate::sim::world::{Cause, GameState, World};
 use crate::ui::log::Log;
 use crate::ui::{self, theme};
 
@@ -86,7 +86,15 @@ pub struct App {
     /// Persistent profile store.
     profile_store: Option<ProfileStore>,
     /// Knowledge shared between runs.
-    profile: Profile,
+    pub profile: Profile,
+    /// Report from the most recent recorded run, shown on the death screen.
+    pub death_report: Option<DeathReport>,
+    /// Whether the current death was already recorded in the profile.
+    pub run_recorded: bool,
+    /// Whether the upgrade overlay is open.
+    pub upgrades_open: bool,
+    /// Selected upgrade row while the overlay is open.
+    pub upgrade_selected: usize,
     /// Whether an I/O failure was already reported in this session.
     save_error_logged: bool,
 }
@@ -113,6 +121,10 @@ impl App {
             save: None,
             profile_store: None,
             profile: Profile::new(),
+            death_report: None,
+            run_recorded: false,
+            upgrades_open: false,
+            upgrade_selected: 0,
             save_error_logged: false,
         }
     }
@@ -124,19 +136,20 @@ impl App {
     pub fn open(seed: u64, debug: bool, save: &SaveManager, fresh: bool) -> anyhow::Result<Self> {
         let profile_store = ProfileStore::new(save.dir().to_path_buf());
         let profile = profile_store.load().unwrap_or_else(|_| Profile::new());
+        let bonuses = profile.bonuses();
 
         let mut warning = None;
         let world = if fresh {
             // `--new` drops the previous run so the next session cannot resume it.
             let _ = save.delete();
-            World::new_known(seed, &profile.known_items)
+            World::new_with(seed, &profile.known_items, bonuses)
         } else {
             match save.load() {
                 Ok(Some(world)) => world,
-                Ok(None) => World::new_known(seed, &profile.known_items),
+                Ok(None) => World::new_with(seed, &profile.known_items, bonuses),
                 Err(_) => {
                     warning = Some("Nie udało się wczytać zapisu. Zaczynasz od nowa.");
-                    World::new_known(seed, &profile.known_items)
+                    World::new_with(seed, &profile.known_items, bonuses)
                 }
             }
         };
@@ -162,6 +175,10 @@ impl App {
             save: Some(save.clone()),
             profile_store: Some(profile_store),
             profile,
+            death_report: None,
+            run_recorded: false,
+            upgrades_open: false,
+            upgrade_selected: 0,
             save_error_logged: false,
         };
 
@@ -185,11 +202,27 @@ impl App {
             return;
         }
 
-        // After death only a new attempt or quitting is meaningful.
+        // The upgrade overlay owns the keyboard whenever it is open, both while
+        // alive and after death.
+        if self.upgrades_open {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('m') => self.upgrades_open = false,
+                KeyCode::Char('q') => self.running = false,
+                KeyCode::Char('j') | KeyCode::Down => self.move_upgrade_selection(1),
+                KeyCode::Char('k') | KeyCode::Up => self.move_upgrade_selection(-1),
+                KeyCode::Char('e') | KeyCode::Enter => self.buy_selected_upgrade(),
+                _ => {}
+            }
+            return;
+        }
+
+        // After death only a new attempt, the upgrade overlay, or quitting is
+        // meaningful.
         if self.world.is_dead() {
             match key.code {
                 KeyCode::Char('q') | KeyCode::Esc => self.running = false,
                 KeyCode::Char('r') => self.restart(),
+                KeyCode::Char('m') => self.open_upgrades(),
                 _ => {}
             }
             return;
@@ -226,6 +259,7 @@ impl App {
                 self.inventory_open = true;
                 self.clamp_selection();
             }
+            KeyCode::Char('m') => self.open_upgrades(),
             KeyCode::Char('h') | KeyCode::Left => self.apply(Action::Move { dx: -1, dy: 0 }),
             KeyCode::Char('l') | KeyCode::Right => self.apply(Action::Move { dx: 1, dy: 0 }),
             KeyCode::Char('k') | KeyCode::Up => self.apply(Action::Move { dx: 0, dy: -1 }),
@@ -265,6 +299,7 @@ impl App {
             // Permadeath: the run save goes away, the profile is kept.
             self.delete_save();
             self.inventory_open = false;
+            self.record_death();
             return;
         }
 
@@ -277,6 +312,80 @@ impl App {
 
         if after != before {
             self.autosave();
+        }
+    }
+
+    /// Records the finished run in the profile exactly once.
+    ///
+    /// Guarded by [`App::run_recorded`] so repeated `apply` calls after death
+    /// never award the same run twice.
+    fn record_death(&mut self) {
+        if self.run_recorded {
+            return;
+        }
+        self.run_recorded = true;
+
+        let GameState::Dead { cause } = self.world.state else {
+            return;
+        };
+
+        let record = RunRecord::new(
+            self.world.floor,
+            self.world.kills,
+            self.world.turn,
+            self.world.seed,
+            cause_id(cause),
+        );
+
+        self.death_report = Some(self.profile.record_run(record));
+        self.persist_profile();
+    }
+
+    /// Opens the upgrade overlay and keeps its selection inside the catalogue.
+    fn open_upgrades(&mut self) {
+        self.upgrades_open = true;
+        self.clamp_upgrade_selection();
+    }
+
+    /// Moves the upgrade selection, clamping to the catalogue length.
+    fn move_upgrade_selection(&mut self, delta: i32) {
+        let len = content::upgrades().upgrade.len();
+
+        if len == 0 {
+            self.upgrade_selected = 0;
+            return;
+        }
+
+        let max = len - 1;
+        let current = self.upgrade_selected.min(max);
+        self.upgrade_selected = if delta > 0 {
+            (current + 1).min(max)
+        } else {
+            current.saturating_sub(1)
+        };
+    }
+
+    /// Keeps the upgrade selection inside the current catalogue bounds.
+    fn clamp_upgrade_selection(&mut self) {
+        let len = content::upgrades().upgrade.len();
+        self.upgrade_selected = if len == 0 {
+            0
+        } else {
+            self.upgrade_selected.min(len - 1)
+        };
+    }
+
+    /// Buys the selected upgrade and persists the profile immediately.
+    ///
+    /// The bonus only applies to the next run, so the current fight is
+    /// untouched; errors (locked, maxed, too poor) simply leave the state alone.
+    fn buy_selected_upgrade(&mut self) {
+        let Some(template) = content::upgrades().upgrade.get(self.upgrade_selected) else {
+            return;
+        };
+
+        if self.profile.buy(&template.id).is_ok() {
+            self.persist_profile();
         }
     }
 
@@ -387,10 +496,14 @@ impl App {
     /// Starts a fresh run on the next seed, keeping UI preferences and profile.
     fn restart(&mut self) {
         self.seed = self.seed.wrapping_add(1);
-        self.world = World::new_known(self.seed, &self.profile.known_items);
+        self.world = World::new_with(self.seed, &self.profile.known_items, self.profile.bonuses());
         self.log = initial_log();
         self.inventory_open = false;
         self.inventory_selected = 0;
+        self.death_report = None;
+        self.run_recorded = false;
+        self.upgrades_open = false;
+        self.upgrade_selected = 0;
         self.autosave();
     }
 
@@ -446,6 +559,14 @@ impl App {
         terminal.draw(|frame| ui::render(frame, self))?;
         self.record_frame();
         Ok(())
+    }
+}
+
+/// Maps a death cause to the stable id stored in the profile.
+fn cause_id(cause: Cause) -> String {
+    match cause {
+        Cause::Monster(_) => "monster".to_owned(),
+        Cause::Status(kind) => format!("status:{}", kind.id()),
     }
 }
 
@@ -911,5 +1032,166 @@ mod tests {
             app.world.display_name("potion_healing"),
             "Mikstura leczenia"
         );
+    }
+
+    fn kill(app: &mut App, cause: Cause) {
+        app.world.player.hp = 0;
+        app.world.state = GameState::Dead { cause };
+    }
+
+    #[test]
+    fn death_records_the_run_exactly_once() {
+        let dir = TempDir::new("app-record");
+        let save = SaveManager::new(dir.path());
+        let profile_store = ProfileStore::new(dir.path());
+        let mut app = App::open(5, false, &save, true).expect("open succeeds");
+        app.world.floor = 4;
+        app.world.kills = 3;
+        app.world.turn = 50;
+        kill(&mut app, Cause::Monster("Ghul"));
+
+        app.apply(Action::Wait);
+        app.apply(Action::Wait);
+
+        let profile = profile_store.load().expect("profile loads");
+        assert_eq!(profile.runs, 1, "a repeated apply must not record twice");
+        assert_eq!(profile.insights, crate::meta::insights_earned(4, 3));
+        assert_eq!(profile.total_kills, 3);
+        assert_eq!(profile.best_depth, 4);
+        assert_eq!(profile.best_kills, 3);
+
+        let record = profile.last_run.expect("last run is stored");
+        assert_eq!(record.depth, 4);
+        assert_eq!(record.kills, 3);
+        assert_eq!(record.turns, 50);
+        assert_eq!(record.seed, 5);
+        assert_eq!(record.cause, "monster");
+
+        let report = app.death_report.expect("death report is set");
+        assert_eq!(report.runs, 1);
+        assert_eq!(report.insights_earned, 5);
+        assert!(report.new_best_depth);
+    }
+
+    #[test]
+    fn status_death_is_recorded_with_a_stable_id() {
+        let dir = TempDir::new("app-record-status");
+        let save = SaveManager::new(dir.path());
+        let profile_store = ProfileStore::new(dir.path());
+        let mut app = App::open(8, false, &save, true).expect("open succeeds");
+        kill(
+            &mut app,
+            Cause::Status(crate::sim::status::StatusKind::Poison),
+        );
+
+        app.apply(Action::Wait);
+
+        let profile = profile_store.load().expect("profile loads");
+        assert_eq!(
+            profile.last_run.map(|run| run.cause),
+            Some("status:poison".to_owned())
+        );
+    }
+
+    #[test]
+    fn open_applies_profile_bonuses_to_a_new_run() {
+        let dir = TempDir::new("app-bonuses");
+        let save = SaveManager::new(dir.path());
+        let profile_store = ProfileStore::new(dir.path());
+        let mut profile = Profile::new();
+        profile.insights = 10;
+        profile.buy("vitality").expect("buy vitality");
+        profile_store.save(&profile).expect("save profile");
+
+        let app = App::open(1, false, &save, true).expect("open succeeds");
+        let baseline = World::new_known(1, &std::collections::BTreeSet::new());
+
+        assert_eq!(app.world.player.max_hp, baseline.player.max_hp + 5);
+        assert_eq!(app.world.player.hp, app.world.player.max_hp);
+    }
+
+    #[test]
+    fn restart_applies_profile_bonuses_and_clears_the_report() {
+        let mut app = App::new(3, false);
+        app.profile.insights = 10;
+        app.profile.buy("vitality").expect("buy vitality");
+        app.death_report = Some(crate::meta::DeathReport {
+            insights_earned: 1,
+            total_insights: 1,
+            best_depth: 1,
+            best_kills: 0,
+            new_best_depth: true,
+            new_best_kills: false,
+            runs: 1,
+        });
+        app.run_recorded = true;
+        kill(&mut app, Cause::Monster("Ghul"));
+
+        app.handle_event(press(KeyCode::Char('r')));
+
+        let baseline = World::new_known(4, &std::collections::BTreeSet::new());
+        assert_eq!(app.seed, 4);
+        assert_eq!(app.world.player.max_hp, baseline.player.max_hp + 5);
+        assert!(app.death_report.is_none());
+        assert!(!app.run_recorded);
+        assert!(!app.upgrades_open);
+    }
+
+    #[test]
+    fn upgrade_overlay_buys_with_e_and_persists_the_profile() {
+        let dir = TempDir::new("app-upgrade");
+        let save = SaveManager::new(dir.path());
+        let profile_store = ProfileStore::new(dir.path());
+        let mut profile = Profile::new();
+        profile.insights = 10;
+        profile_store.save(&profile).expect("save profile");
+
+        let mut app = App::open(1, false, &save, true).expect("open succeeds");
+        app.handle_event(press(KeyCode::Char('m')));
+        assert!(app.upgrades_open);
+        assert_eq!(app.upgrade_selected, 0);
+
+        app.handle_event(press(KeyCode::Char('e')));
+
+        assert_eq!(app.profile.upgrade_level("vitality"), 1);
+        let stored = profile_store.load().expect("profile loads");
+        assert_eq!(stored.upgrade_level("vitality"), 1);
+        assert_eq!(stored.insights, 8);
+        assert!(app.upgrades_open, "buying keeps the overlay open");
+
+        app.handle_event(press(KeyCode::Char('m')));
+        assert!(!app.upgrades_open);
+    }
+
+    #[test]
+    fn upgrade_overlay_blocks_unaffordable_and_locked_upgrades() {
+        let dir = TempDir::new("app-upgrade-blocked");
+        let save = SaveManager::new(dir.path());
+        let mut app = App::open(1, false, &save, true).expect("open succeeds");
+
+        app.handle_event(press(KeyCode::Char('m')));
+        app.handle_event(press(KeyCode::Char('e')));
+        assert_eq!(app.profile.upgrade_level("vitality"), 0);
+
+        app.handle_event(press(KeyCode::Char('j')));
+        assert_eq!(app.upgrade_selected, 1);
+        app.handle_event(press(KeyCode::Char('e')));
+        assert_eq!(app.profile.upgrade_level("might"), 0);
+
+        app.handle_event(press(KeyCode::Esc));
+        assert!(!app.upgrades_open);
+    }
+
+    #[test]
+    fn upgrade_key_opens_the_overlay_after_death() {
+        let mut app = App::new(2, false);
+        kill(&mut app, Cause::Monster("Ghul"));
+
+        app.handle_event(press(KeyCode::Char('m')));
+
+        assert!(app.upgrades_open);
+        app.handle_event(press(KeyCode::Char('m')));
+        assert!(!app.upgrades_open);
+        assert!(app.running);
     }
 }

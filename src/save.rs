@@ -315,14 +315,29 @@ fn world_to_save(world: &World) -> Option<SaveGame> {
     })
 }
 
+/// Applies format migrations in place, rejecting unknown versions.
+///
+/// v1 documents lack `skills` and `statuses`; serde defaults already leave both
+/// empty, which `save_to_world` turns into default skills and no active
+/// statuses. Only the version marker changes, so loading stays idempotent.
+fn migrate(save: &mut SaveGame) -> Result<()> {
+    match save.version {
+        1 => save.version = 2,
+        2 => {}
+        version => {
+            return Err(anyhow!(
+                "unsupported save version {version} (supported 1..={SAVE_VERSION})"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 /// Validates and rebuilds a world from a save document.
-fn save_to_world(save: SaveGame) -> Result<World> {
-    ensure!(
-        (1..=SAVE_VERSION).contains(&save.version),
-        "unsupported save version {} (supported 1..={})",
-        save.version,
-        SAVE_VERSION
-    );
+fn save_to_world(mut save: SaveGame) -> Result<World> {
+    migrate(&mut save)?;
+
     ensure!(
         save.state == "playing",
         "save holds a finished run (`{}`)",
@@ -1020,6 +1035,35 @@ mod tests {
         assert_eq!(loaded.skills, Skills::new());
         assert!(loaded.player.statuses.is_empty());
         assert_eq!(loaded.seed, world.seed);
+    }
+
+    #[test]
+    fn version_two_save_loads_unchanged() {
+        let dir = TempDir::new("migrate-v2");
+        let manager = SaveManager::new(dir.path());
+        let world = sample_world();
+
+        manager.save(&world).expect("save v2");
+        let loaded = manager.load().expect("v2 loads").expect("save exists");
+
+        assert_eq!(loaded.turn, world.turn);
+        assert_eq!(loaded.skills, world.skills);
+        assert_eq!(loaded.player.statuses, world.player.statuses);
+    }
+
+    #[test]
+    fn version_three_save_is_rejected() {
+        let dir = TempDir::new("migrate-v3");
+        let manager = SaveManager::new(dir.path());
+        let mut save = world_to_save(&sample_world()).expect("living world");
+        save.version = 3;
+        write_document(dir.path(), &save);
+
+        let error = manager.load().err().expect("v3 must be rejected");
+        let text = format!("{error:#}");
+
+        assert!(text.contains("version"), "error was {text}");
+        assert!(text.contains('3'), "error was {text}");
     }
 
     #[test]

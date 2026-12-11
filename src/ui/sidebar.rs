@@ -1,7 +1,7 @@
 //! Left sidebar with tabs: skills, run progress, and active statuses.
 //!
-//! The skills and statuses tabs read live simulation state. The progress tab is
-//! still a placeholder for M6 (deltas since the previous run).
+//! The skills and statuses tabs read live simulation state. The progress tab
+//! compares the current run against the profile's previous run.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -11,6 +11,7 @@ use ratatui::widgets::{Paragraph, Tabs};
 
 use crate::app::{App, SidebarTab};
 use crate::content;
+use crate::meta::insights_earned;
 use crate::sim::skills::SkillId;
 use crate::sim::status::StatusKind;
 use crate::ui::{fit_text, panel, status_name, theme, turns_label};
@@ -19,15 +20,6 @@ use crate::ui::{fit_text, panel, status_name, theme, turns_label};
 const NAME_WIDTH: usize = 11;
 /// Fixed width of the level segment, e.g. `" Lv 4 "` or `" Lv10 "`.
 const LEVEL_WIDTH: usize = 6;
-
-/// Placeholder deltas since the previous run: `(text, positive)` (M6).
-const PROGRESS: [(&str, bool); 5] = [
-    ("+1 Walka wręcz", true),
-    ("+5 HP maks.", true),
-    ("+ Nowy wpis: Szczur", true),
-    ("-2 Unik", false),
-    ("-1 Skradanie", false),
-];
 
 /// Renders the sidebar in `area`.
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
@@ -60,7 +52,7 @@ fn render_body(frame: &mut Frame, area: Rect, app: &App) {
 
     let lines = match app.tab {
         SidebarTab::Skills => skill_lines(app, inner.width),
-        SidebarTab::Progress => progress_lines(),
+        SidebarTab::Progress => progress_lines(app, inner.width),
         SidebarTab::Statuses => status_lines(app, inner.width),
     };
 
@@ -113,11 +105,77 @@ fn skill_line(name: &str, level: u32, percent: u32, bar_width: usize) -> Line<'s
     ])
 }
 
-fn progress_lines() -> Vec<Line<'static>> {
-    PROGRESS
-        .iter()
-        .map(|&(text, positive)| Line::from(Span::styled(text, theme::delta(positive))))
-        .collect()
+fn progress_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let width = usize::from(width);
+    let depth = app.world.floor;
+    let kills = app.world.kills;
+    let turns = app.world.turn;
+
+    let Some(previous) = app.profile.last_run.as_ref() else {
+        return vec![
+            Line::styled(fit_text("Pierwsza próba", width), theme::muted()),
+            Line::styled(fit_text(&format!("Piętro: {depth}"), width), theme::text()),
+            Line::styled(
+                fit_text(&format!("Zabójstwa: {kills}"), width),
+                theme::text(),
+            ),
+            Line::styled(fit_text(&format!("Tury: {turns}"), width), theme::text()),
+            Line::styled(
+                fit_text(
+                    &format!("Insighty: +{}", insights_earned(depth, kills)),
+                    width,
+                ),
+                theme::accent(),
+            ),
+            Line::styled(
+                fit_text(&format!("Rekord piętra: {}", app.profile.best_depth), width),
+                theme::muted(),
+            ),
+        ];
+    };
+
+    vec![
+        delta_line("Piętro", u64::from(depth), u64::from(previous.depth), width),
+        delta_line(
+            "Zabójstwa",
+            u64::from(kills),
+            u64::from(previous.kills),
+            width,
+        ),
+        delta_line("Tury", turns, previous.turns, width),
+        Line::styled(
+            fit_text(
+                &format!("Insighty: +{}", insights_earned(depth, kills)),
+                width,
+            ),
+            theme::accent(),
+        ),
+        Line::styled(
+            fit_text(&format!("Rekord piętra: {}", app.profile.best_depth), width),
+            theme::muted(),
+        ),
+    ]
+}
+
+/// Builds a labelled counter with an up/down delta against the previous run.
+fn delta_line(label: &str, current: u64, previous: u64, width: usize) -> Line<'static> {
+    if current == previous {
+        return Line::styled(
+            fit_text(&format!("{label}: {current}"), width),
+            theme::text(),
+        );
+    }
+
+    let (arrow, delta, positive) = if current > previous {
+        ("▲", format!("+{}", current - previous), true)
+    } else {
+        ("▼", format!("-{}", previous - current), false)
+    };
+
+    Line::styled(
+        fit_text(&format!("{label}: {current} {arrow} ({delta})"), width),
+        theme::delta(positive),
+    )
 }
 
 /// Builds the active status rows from the live player state.
@@ -272,5 +330,73 @@ mod tests {
         let text = draw(120, 40, &app);
 
         assert!(text.contains("(brak)"), "buffer was: {text:?}");
+    }
+
+    #[test]
+    fn progress_tab_says_first_attempt_without_history() {
+        let mut app = App::new(42, false);
+        app.tab = SidebarTab::Progress;
+
+        let text = draw(120, 40, &app);
+
+        assert!(text.contains("Pierwsza próba"), "buffer was: {text:?}");
+        assert!(text.contains("Piętro: 1"), "buffer was: {text:?}");
+        assert!(text.contains("Zabójstwa: 0"), "buffer was: {text:?}");
+        assert!(text.contains("Tury: 0"), "buffer was: {text:?}");
+        assert!(text.contains("Insighty: +1"), "buffer was: {text:?}");
+        assert!(text.contains("Rekord piętra: 0"), "buffer was: {text:?}");
+    }
+
+    #[test]
+    fn progress_tab_shows_deltas_against_the_last_run() {
+        let mut app = App::new(42, false);
+        app.tab = SidebarTab::Progress;
+        app.world.floor = 3;
+        app.world.kills = 4;
+        app.world.turn = 120;
+        app.profile.best_depth = 5;
+        app.profile.last_run = Some(crate::meta::RunRecord {
+            depth: 2,
+            kills: 6,
+            turns: 90,
+            insights_earned: 4,
+            seed: 1,
+            cause: "monster".to_owned(),
+        });
+
+        let text = draw(120, 40, &app);
+
+        assert!(text.contains("Piętro: 3 ▲ (+1)"), "buffer was: {text:?}");
+        assert!(text.contains("Zabójstwa: 4 ▼ (-2)"), "buffer was: {text:?}");
+        assert!(text.contains("Tury: 120 ▲ (+30)"), "buffer was: {text:?}");
+        assert!(text.contains("Insighty: +5"), "buffer was: {text:?}");
+        assert!(text.contains("Rekord piętra: 5"), "buffer was: {text:?}");
+    }
+
+    #[test]
+    fn progress_tab_omits_the_arrow_when_unchanged() {
+        let mut app = App::new(42, false);
+        app.tab = SidebarTab::Progress;
+        app.world.floor = 2;
+        app.world.kills = 3;
+        app.world.turn = 10;
+        app.profile.last_run = Some(crate::meta::RunRecord {
+            depth: 2,
+            kills: 3,
+            turns: 10,
+            insights_earned: 1,
+            seed: 1,
+            cause: "monster".to_owned(),
+        });
+
+        let text = draw(120, 40, &app);
+
+        let progress = text
+            .lines()
+            .find(|line| line.contains("Piętro: 2"))
+            .expect("progress line");
+
+        assert!(!progress.contains('▲'), "buffer was: {text:?}");
+        assert!(!progress.contains('▼'), "buffer was: {text:?}");
     }
 }

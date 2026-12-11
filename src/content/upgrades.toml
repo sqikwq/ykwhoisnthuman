@@ -1,0 +1,37 @@
+# Permanent meta upgrades bought with insights.
+#
+# Each upgrade grants a flat bonus per level. `requires` locks an upgrade until
+# another one reaches the given level. `cost` is the price of the first level;
+# every later level costs `cost * (level + 1)`.
+
+[[upgrade]]
+id = "vitality"
+name = "Witalność"
+description = "Więcej zdrowia na każdą próbę."
+max_level = 3
+cost = 2
+max_hp = 5
+attack = 0
+defense = 0
+
+[[upgrade]]
+id = "might"
+name = "Potęga"
+description = "Silniejsze ciosy od pierwszej tury."
+max_level = 3
+cost = 2
+max_hp = 0
+attack = 1
+defense = 0
+requires = { id = "vitality", level = 1 }
+
+[[upgrade]]
+id = "warding"
+name = "Ochrona"
+description = "Twardsza skóra przeciw ciosom."
+max_level = 3
+cost = 3
+max_hp = 0
+attack = 0
+defense = 1
+requires = { id = "vitality", level = 1 }

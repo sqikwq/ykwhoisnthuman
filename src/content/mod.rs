@@ -99,6 +99,49 @@ pub struct SkillDb {
     pub skill: Vec<SkillTemplate>,
 }
 
+/// One permanent meta upgrade bought with insights.
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpgradeTemplate {
+    /// Stable machine identifier used by saves and the profile.
+    pub id: String,
+    /// Polish display name shown in the UI.
+    pub name: String,
+    /// Short Polish description of the effect.
+    pub description: String,
+    /// Highest level that can be bought.
+    pub max_level: u32,
+    /// Price of the first level; later levels scale with the current level.
+    pub cost: u32,
+    /// Extra maximum hit points granted per level.
+    #[serde(default)]
+    pub max_hp: i32,
+    /// Extra attack rating granted per level.
+    #[serde(default)]
+    pub attack: i32,
+    /// Extra defense rating granted per level.
+    #[serde(default)]
+    pub defense: i32,
+    /// Optional upgrade that must reach `level` before this one unlocks.
+    #[serde(default)]
+    pub requires: Option<UpgradeRequirement>,
+}
+
+/// A prerequisite for buying an upgrade.
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpgradeRequirement {
+    /// Stable id of the upgrade that must be levelled first.
+    pub id: String,
+    /// Minimum level of the prerequisite.
+    pub level: u32,
+}
+
+/// The full upgrade catalogue.
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpgradeDb {
+    /// All upgrades, in file order.
+    pub upgrade: Vec<UpgradeTemplate>,
+}
+
 /// What kind of equipment slot an item occupies, or that it is consumable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -218,6 +261,16 @@ static SKILLS: LazyLock<SkillDb> = LazyLock::new(|| {
     db
 });
 
+static UPGRADES: LazyLock<UpgradeDb> = LazyLock::new(|| {
+    let db: UpgradeDb = match toml::from_str(include_str!("upgrades.toml")) {
+        Ok(db) => db,
+        Err(error) => panic!("invalid upgrades.toml: {error}"),
+    };
+
+    validate_upgrades(&db);
+    db
+});
+
 /// Returns the validated monster catalogue.
 pub fn monsters() -> &'static MonsterDb {
     &MONSTERS
@@ -231,6 +284,11 @@ pub fn items() -> &'static ItemDb {
 /// Returns the validated skill catalogue.
 pub fn skills() -> &'static SkillDb {
     &SKILLS
+}
+
+/// Returns the validated upgrade catalogue.
+pub fn upgrades() -> &'static UpgradeDb {
+    &UPGRADES
 }
 
 /// Looks up a skill template by its stable id.
@@ -253,6 +311,11 @@ pub fn item(id: &str) -> Option<&'static ItemTemplate> {
 /// Looks up a monster template by its stable id.
 pub fn monster(id: &str) -> Option<&'static MonsterTemplate> {
     monsters().monsters.iter().find(|monster| monster.id == id)
+}
+
+/// Looks up an upgrade template by its stable id.
+pub fn upgrade(id: &str) -> Option<&'static UpgradeTemplate> {
+    upgrades().upgrade.iter().find(|upgrade| upgrade.id == id)
 }
 
 /// Checks the invariants that the simulation and UI rely on.
@@ -493,6 +556,74 @@ fn validate_skills(db: &SkillDb) {
             "skills.toml is missing skill `{}`",
             skill.id()
         );
+    }
+}
+
+/// Checks the upgrade catalogue invariants.
+fn validate_upgrades(db: &UpgradeDb) {
+    assert!(
+        !db.upgrade.is_empty(),
+        "upgrades.toml must define at least one upgrade"
+    );
+
+    for (index, upgrade) in db.upgrade.iter().enumerate() {
+        assert!(!upgrade.id.is_empty(), "upgrade with an empty id");
+        assert!(
+            !upgrade.name.is_empty(),
+            "upgrade `{}` has an empty name",
+            upgrade.id
+        );
+        assert!(
+            !upgrade.description.is_empty(),
+            "upgrade `{}` has an empty description",
+            upgrade.id
+        );
+        assert!(
+            upgrade.max_level >= 1,
+            "upgrade `{}` has non-positive max_level {}",
+            upgrade.id,
+            upgrade.max_level
+        );
+        assert!(
+            upgrade.cost >= 1,
+            "upgrade `{}` has non-positive cost {}",
+            upgrade.id,
+            upgrade.cost
+        );
+        assert!(
+            upgrade.max_hp >= 0 && upgrade.attack >= 0 && upgrade.defense >= 0,
+            "upgrade `{}` has a negative bonus",
+            upgrade.id
+        );
+        assert!(
+            upgrade.max_hp != 0 || upgrade.attack != 0 || upgrade.defense != 0,
+            "upgrade `{}` grants no bonus",
+            upgrade.id
+        );
+        assert!(
+            !db.upgrade[index + 1..]
+                .iter()
+                .any(|other| other.id == upgrade.id),
+            "duplicate upgrade id `{}`",
+            upgrade.id
+        );
+    }
+
+    for upgrade in &db.upgrade {
+        if let Some(requirement) = &upgrade.requires {
+            assert!(
+                requirement.level >= 1,
+                "upgrade `{}` requires level 0 of `{}`",
+                upgrade.id,
+                requirement.id
+            );
+            assert!(
+                db.upgrade.iter().any(|other| other.id == requirement.id),
+                "upgrade `{}` requires unknown upgrade `{}`",
+                upgrade.id,
+                requirement.id
+            );
+        }
     }
 }
 
@@ -774,5 +905,80 @@ mod tests {
             turns: 0,
         });
         validate_monsters(&db);
+    }
+
+    fn copy_upgrades() -> UpgradeDb {
+        upgrades().clone()
+    }
+
+    #[test]
+    fn upgrade_catalogue_lists_the_three_upgrades() {
+        assert_eq!(upgrades().upgrade.len(), 3);
+
+        let vitality = upgrade("vitality").expect("vitality exists");
+        assert_eq!(vitality.name, "Witalność");
+        assert_eq!(
+            (vitality.max_hp, vitality.attack, vitality.defense),
+            (5, 0, 0)
+        );
+        assert_eq!((vitality.max_level, vitality.cost), (3, 2));
+        assert!(vitality.requires.is_none());
+
+        let might = upgrade("might").expect("might exists");
+        assert_eq!(might.name, "Potęga");
+        assert_eq!(might.attack, 1);
+        let requirement = might.requires.as_ref().expect("might requires vitality");
+        assert_eq!(requirement.id, "vitality");
+        assert_eq!(requirement.level, 1);
+
+        let warding = upgrade("warding").expect("warding exists");
+        assert_eq!(warding.name, "Ochrona");
+        assert_eq!(warding.defense, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate upgrade id")]
+    fn upgrade_validation_rejects_duplicate_ids() {
+        let mut db = copy_upgrades();
+        let duplicate = db.upgrade[0].clone();
+        db.upgrade.push(duplicate);
+        validate_upgrades(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "requires unknown upgrade")]
+    fn upgrade_validation_rejects_unknown_requirements() {
+        let mut db = copy_upgrades();
+        db.upgrade[1].requires = Some(UpgradeRequirement {
+            id: "missing".to_owned(),
+            level: 1,
+        });
+        validate_upgrades(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "grants no bonus")]
+    fn upgrade_validation_rejects_zero_bonuses() {
+        let mut db = copy_upgrades();
+        db.upgrade[0].max_hp = 0;
+        db.upgrade[0].attack = 0;
+        db.upgrade[0].defense = 0;
+        validate_upgrades(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "non-positive cost")]
+    fn upgrade_validation_rejects_zero_cost() {
+        let mut db = copy_upgrades();
+        db.upgrade[0].cost = 0;
+        validate_upgrades(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "empty description")]
+    fn upgrade_validation_rejects_empty_descriptions() {
+        let mut db = copy_upgrades();
+        db.upgrade[0].description.clear();
+        validate_upgrades(&db);
     }
 }

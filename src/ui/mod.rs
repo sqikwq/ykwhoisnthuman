@@ -9,6 +9,7 @@ pub mod inventory;
 pub mod layout;
 pub mod log;
 pub mod map_view;
+pub mod meta;
 pub mod sidebar;
 pub mod terminal;
 pub mod theme;
@@ -33,20 +34,25 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     if app.world.is_dead() {
         death_screen::render(frame, area, app);
-        return;
+    } else {
+        match layout::compute(area) {
+            Ok(layout) => {
+                sidebar::render(frame, layout.sidebar, app);
+                map_view::render(frame, layout.map, &app.world);
+                hud::render(frame, layout.hud, app);
+
+                if app.inventory_open {
+                    inventory::render(frame, area, app);
+                }
+            }
+            Err(_) => render_too_small(frame, area),
+        }
     }
 
-    let Ok(layout) = layout::compute(area) else {
-        render_too_small(frame, area);
-        return;
-    };
-
-    sidebar::render(frame, layout.sidebar, app);
-    map_view::render(frame, layout.map, &app.world);
-    hud::render(frame, layout.hud, app);
-
-    if app.inventory_open {
-        inventory::render(frame, area, app);
+    // The upgrade overlay sits above both the gameplay screen and the death
+    // screen so a player can spend insights either way.
+    if app.upgrades_open {
+        meta::render(frame, area, app);
     }
 
     if app.show_debug {

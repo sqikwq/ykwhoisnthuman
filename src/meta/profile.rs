@@ -1,13 +1,14 @@
 //! Persistent player profile.
 //!
-//! The profile survives death and restarts: it currently records which item
-//! templates the player has identified across all runs. It is stored next to
-//! the run save and written atomically, so a crash never truncates it.
+//! The profile survives death and restarts: it records which item templates the
+//! player has identified across all runs, how those runs ended, and the insights
+//! and permanent upgrades earned along the way. It is stored next to the run
+//! save and written atomically, so a crash never truncates it.
 //!
 //! A missing or corrupt profile falls back to the empty default instead of
 //! breaking the game.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -15,14 +16,17 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::content;
+use crate::sim::progression::Bonuses;
+
 /// Current profile format version.
-pub const PROFILE_VERSION: u32 = 1;
+pub const PROFILE_VERSION: u32 = 2;
 /// Name of the profile document.
 const PROFILE_FILE: &str = "profile.json";
 /// Temporary file used for the atomic rename.
 const PROFILE_TMP: &str = "profile.json.tmp";
 
-/// Run-independent player knowledge.
+/// Run-independent player knowledge and meta-progression.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     /// Format version, used for future migrations.
@@ -31,6 +35,100 @@ pub struct Profile {
     /// Item template ids identified in any past run.
     #[serde(default)]
     pub known_items: BTreeSet<String>,
+    /// Number of finished runs recorded so far.
+    #[serde(default)]
+    pub runs: u32,
+    /// Deepest floor ever reached.
+    #[serde(default)]
+    pub best_depth: u32,
+    /// Most kills in a single run.
+    #[serde(default)]
+    pub best_kills: u32,
+    /// Kills summed over every recorded run.
+    #[serde(default)]
+    pub total_kills: u64,
+    /// Insight currency available to spend on upgrades.
+    #[serde(default)]
+    pub insights: u32,
+    /// Purchased upgrade levels, keyed by upgrade id. Zero means "not bought".
+    #[serde(default)]
+    pub upgrades: BTreeMap<String, u32>,
+    /// Summary of the most recent finished run.
+    #[serde(default)]
+    pub last_run: Option<RunRecord>,
+}
+
+/// Summary of one finished run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRecord {
+    /// Deepest floor reached during the run.
+    pub depth: u32,
+    /// Monsters killed during the run.
+    pub kills: u32,
+    /// Turns elapsed.
+    pub turns: u64,
+    /// Insights awarded for the run.
+    pub insights_earned: u32,
+    /// Run seed, so a report can point back at the exact dungeon.
+    pub seed: u64,
+    /// Stable death cause id: `"monster"` or `"status:<id>"`.
+    pub cause: String,
+}
+
+impl RunRecord {
+    /// Builds a record, deriving the insight reward from depth and kills.
+    pub fn new(depth: u32, kills: u32, turns: u64, seed: u64, cause: impl Into<String>) -> Self {
+        Self {
+            depth,
+            kills,
+            turns,
+            insights_earned: insights_earned(depth, kills),
+            seed,
+            cause: cause.into(),
+        }
+    }
+}
+
+/// Insight reward for a run.
+///
+/// Every run is worth at least one insight so a quick death still moves the
+/// meta-progression forward.
+pub fn insights_earned(depth: u32, kills: u32) -> u32 {
+    (depth + kills / 2).max(1)
+}
+
+/// Meta-progression summary returned after a run is recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeathReport {
+    /// Insights earned by this run.
+    pub insights_earned: u32,
+    /// Insight balance after the reward.
+    pub total_insights: u32,
+    /// Deepest floor after this run.
+    pub best_depth: u32,
+    /// Most kills in a single run after this run.
+    pub best_kills: u32,
+    /// Whether this run set a new depth record.
+    pub new_best_depth: bool,
+    /// Whether this run set a new kills record.
+    pub new_best_kills: bool,
+    /// Total number of recorded runs after this run.
+    pub runs: u32,
+}
+
+/// Why an upgrade cannot be bought.
+///
+/// The variants carry no text: the UI translates them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuyError {
+    /// No upgrade with that id exists.
+    Unknown,
+    /// The upgrade is already at its maximum level.
+    MaxLevel,
+    /// A required upgrade has not reached the needed level.
+    Locked,
+    /// The player cannot afford the next level.
+    NotEnoughInsights,
 }
 
 impl Profile {
@@ -38,7 +136,106 @@ impl Profile {
     pub fn new() -> Self {
         Self {
             version: PROFILE_VERSION,
-            known_items: BTreeSet::new(),
+            ..Self::default()
+        }
+    }
+
+    /// Current level of `id`, or zero when it was never bought.
+    pub fn upgrade_level(&self, id: &str) -> u32 {
+        self.upgrades.get(id).copied().unwrap_or(0)
+    }
+
+    /// Price of the next level of `id`, or `None` when unknown or maxed.
+    pub fn next_cost(&self, id: &str) -> Option<u32> {
+        let template = content::upgrade(id)?;
+        let level = self.upgrade_level(id);
+
+        (level < template.max_level).then(|| template.cost * (level + 1))
+    }
+
+    /// Sums the bonuses of every purchased upgrade.
+    ///
+    /// Unknown ids are ignored so a profile written by a newer build never
+    /// breaks an older one.
+    pub fn bonuses(&self) -> Bonuses {
+        let mut bonuses = Bonuses::default();
+
+        for (id, &level) in &self.upgrades {
+            if level == 0 {
+                continue;
+            }
+            let Some(template) = content::upgrade(id) else {
+                continue;
+            };
+            let level = level as i32;
+
+            bonuses.max_hp += template.max_hp * level;
+            bonuses.attack += template.attack * level;
+            bonuses.defense += template.defense * level;
+        }
+
+        bonuses
+    }
+
+    /// Checks whether `id` can be bought right now.
+    pub fn can_buy(&self, id: &str) -> Result<(), BuyError> {
+        let Some(template) = content::upgrade(id) else {
+            return Err(BuyError::Unknown);
+        };
+        let level = self.upgrade_level(id);
+
+        if level >= template.max_level {
+            return Err(BuyError::MaxLevel);
+        }
+
+        if let Some(requirement) = &template.requires
+            && self.upgrade_level(&requirement.id) < requirement.level
+        {
+            return Err(BuyError::Locked);
+        }
+
+        if self.insights < template.cost * (level + 1) {
+            return Err(BuyError::NotEnoughInsights);
+        }
+
+        Ok(())
+    }
+
+    /// Buys the next level of `id`, deducting its cost.
+    pub fn buy(&mut self, id: &str) -> Result<(), BuyError> {
+        self.can_buy(id)?;
+
+        let Some(template) = content::upgrade(id) else {
+            return Err(BuyError::Unknown);
+        };
+        let level = self.upgrade_level(id);
+
+        self.insights -= template.cost * (level + 1);
+        self.upgrades.insert(id.to_owned(), level + 1);
+
+        Ok(())
+    }
+
+    /// Records a finished run and returns the report shown on the death screen.
+    pub fn record_run(&mut self, record: RunRecord) -> DeathReport {
+        let new_best_depth = record.depth > self.best_depth;
+        let new_best_kills = record.kills > self.best_kills;
+
+        self.runs = self.runs.saturating_add(1);
+        self.total_kills = self.total_kills.saturating_add(u64::from(record.kills));
+        self.best_depth = self.best_depth.max(record.depth);
+        self.best_kills = self.best_kills.max(record.kills);
+        self.insights = self.insights.saturating_add(record.insights_earned);
+        self.last_run = Some(record.clone());
+
+        DeathReport {
+            insights_earned: record.insights_earned,
+            total_insights: self.insights,
+            best_depth: self.best_depth,
+            best_kills: self.best_kills,
+            new_best_depth,
+            new_best_kills,
+            runs: self.runs,
         }
     }
 }
@@ -68,7 +265,12 @@ impl ProfileStore {
         };
 
         match serde_json::from_str::<Profile>(&data) {
-            Ok(profile) => Ok(profile),
+            // v1 documents lack every meta field; serde defaults fill them in,
+            // so the only migration step is bumping the version marker.
+            Ok(mut profile) => {
+                profile.version = PROFILE_VERSION;
+                Ok(profile)
+            }
             // A corrupt profile must never prevent the game from starting.
             Err(_) => Ok(Profile::new()),
         }
@@ -97,6 +299,10 @@ mod tests {
     use crate::sim::world::World;
     use crate::test_util::TempDir;
 
+    fn sample_record(depth: u32, kills: u32, turns: u64) -> RunRecord {
+        RunRecord::new(depth, kills, turns, 7, "monster")
+    }
+
     #[test]
     fn missing_profile_is_empty() {
         let dir = TempDir::new("profile-missing");
@@ -106,6 +312,9 @@ mod tests {
 
         assert!(profile.known_items.is_empty());
         assert_eq!(profile.version, PROFILE_VERSION);
+        assert_eq!(profile.runs, 0);
+        assert_eq!(profile.insights, 0);
+        assert!(profile.last_run.is_none());
     }
 
     #[test]
@@ -132,6 +341,54 @@ mod tests {
 
         let loaded = store.load().expect("load profile");
         assert_eq!(loaded, profile);
+    }
+
+    #[test]
+    fn profile_v2_roundtrips_every_meta_field() {
+        let dir = TempDir::new("profile-v2");
+        let store = ProfileStore::new(dir.path());
+        let mut profile = Profile::new();
+        profile.known_items.insert("potion_healing".to_owned());
+        profile.runs = 3;
+        profile.best_depth = 5;
+        profile.best_kills = 6;
+        profile.total_kills = 20;
+        profile.insights = 11;
+        profile.upgrades.insert("vitality".to_owned(), 2);
+        profile.last_run = Some(RunRecord::new(4, 5, 120, 9, "status:poison"));
+
+        store.save(&profile).expect("save profile");
+        let loaded = store.load().expect("load profile");
+
+        assert_eq!(loaded, profile);
+        assert_eq!(loaded.version, PROFILE_VERSION);
+        assert_eq!(
+            loaded.last_run.as_ref().map(|run| run.cause.as_str()),
+            Some("status:poison")
+        );
+    }
+
+    #[test]
+    fn version_one_profile_migrates_with_defaults() {
+        let dir = TempDir::new("profile-v1");
+        let store = ProfileStore::new(dir.path());
+        fs::write(
+            dir.path().join(PROFILE_FILE),
+            r#"{"version":1,"known_items":["potion_healing"]}"#,
+        )
+        .expect("write v1 profile");
+
+        let profile = store.load().expect("v1 migrates");
+
+        assert_eq!(profile.version, PROFILE_VERSION);
+        assert!(profile.known_items.contains("potion_healing"));
+        assert_eq!(profile.runs, 0);
+        assert_eq!(profile.best_depth, 0);
+        assert_eq!(profile.best_kills, 0);
+        assert_eq!(profile.total_kills, 0);
+        assert_eq!(profile.insights, 0);
+        assert!(profile.upgrades.is_empty());
+        assert!(profile.last_run.is_none());
     }
 
     #[test]
@@ -162,5 +419,119 @@ mod tests {
                 .name
         );
         assert!(world.identified.contains("potion_healing"));
+    }
+
+    #[test]
+    fn insights_formula_has_a_floor_of_one() {
+        assert_eq!(insights_earned(1, 0), 1);
+        assert_eq!(insights_earned(0, 1), 1);
+        assert_eq!(insights_earned(3, 4), 5);
+        assert_eq!(insights_earned(10, 20), 20);
+    }
+
+    #[test]
+    fn record_run_updates_records_insights_and_last_run() {
+        let mut profile = Profile::new();
+
+        let report = profile.record_run(sample_record(3, 4, 50));
+
+        assert_eq!(report.runs, 1);
+        assert_eq!(report.insights_earned, 5);
+        assert_eq!(report.total_insights, 5);
+        assert_eq!(report.best_depth, 3);
+        assert_eq!(report.best_kills, 4);
+        assert!(report.new_best_depth);
+        assert!(report.new_best_kills);
+        assert_eq!(profile.runs, 1);
+        assert_eq!(profile.total_kills, 4);
+        assert_eq!(profile.insights, 5);
+        assert_eq!(profile.last_run.as_ref().map(|run| run.depth), Some(3));
+        assert_eq!(
+            profile.last_run.as_ref().map(|run| run.cause.as_str()),
+            Some("monster")
+        );
+    }
+
+    #[test]
+    fn record_run_keeps_previous_bests() {
+        let mut profile = Profile::new();
+        profile.record_run(sample_record(5, 6, 100));
+
+        let report = profile.record_run(sample_record(2, 1, 30));
+
+        assert!(!report.new_best_depth);
+        assert!(!report.new_best_kills);
+        assert_eq!(report.best_depth, 5);
+        assert_eq!(report.best_kills, 6);
+        assert_eq!(report.runs, 2);
+        assert_eq!(profile.total_kills, 7);
+        assert_eq!(profile.last_run.map(|run| run.depth), Some(2));
+    }
+
+    #[test]
+    fn upgrade_cost_grows_with_each_level() {
+        let mut profile = Profile::new();
+        profile.insights = 20;
+
+        assert_eq!(profile.next_cost("vitality"), Some(2));
+        profile.buy("vitality").expect("first level");
+        assert_eq!(profile.next_cost("vitality"), Some(4));
+        profile.buy("vitality").expect("second level");
+        assert_eq!(profile.next_cost("vitality"), Some(6));
+        profile.buy("vitality").expect("third level");
+        assert_eq!(profile.next_cost("vitality"), None);
+        assert_eq!(profile.next_cost("missing"), None);
+    }
+
+    #[test]
+    fn buying_requires_insights_prerequisites_and_level_room() {
+        let mut profile = Profile::new();
+
+        assert_eq!(
+            profile.can_buy("vitality"),
+            Err(BuyError::NotEnoughInsights)
+        );
+        profile.insights = 100;
+        assert_eq!(profile.can_buy("might"), Err(BuyError::Locked));
+        assert_eq!(profile.can_buy("vitality"), Ok(()));
+
+        profile.buy("vitality").expect("unlocks might");
+        assert_eq!(profile.can_buy("might"), Ok(()));
+
+        profile.upgrades.insert("vitality".to_owned(), 3);
+        assert_eq!(profile.can_buy("vitality"), Err(BuyError::MaxLevel));
+        assert_eq!(profile.can_buy("unknown"), Err(BuyError::Unknown));
+    }
+
+    #[test]
+    fn buy_deducts_insights_and_raises_the_level() {
+        let mut profile = Profile::new();
+        profile.insights = 7;
+
+        profile.buy("vitality").expect("first level");
+        assert_eq!(profile.upgrade_level("vitality"), 1);
+        assert_eq!(profile.insights, 5);
+
+        profile.buy("vitality").expect("second level");
+        assert_eq!(profile.upgrade_level("vitality"), 2);
+        assert_eq!(profile.insights, 1);
+
+        assert_eq!(profile.buy("vitality"), Err(BuyError::NotEnoughInsights));
+    }
+
+    #[test]
+    fn bonuses_sum_levels_of_purchased_upgrades() {
+        let mut profile = Profile::new();
+        assert_eq!(profile.bonuses(), Bonuses::default());
+
+        profile.insights = 100;
+        profile.buy("vitality").expect("vitality one");
+        profile.buy("vitality").expect("vitality two");
+        profile.buy("might").expect("might one");
+
+        let bonuses = profile.bonuses();
+        assert_eq!(bonuses.max_hp, 10);
+        assert_eq!(bonuses.attack, 1);
+        assert_eq!(bonuses.defense, 0);
     }
 }

@@ -12,6 +12,7 @@ pub mod item;
 pub mod map;
 pub mod point;
 pub mod procgen;
+pub mod progression;
 pub mod rng;
 pub mod skills;
 pub mod spawn;

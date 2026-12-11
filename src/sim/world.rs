@@ -17,6 +17,7 @@ use crate::sim::item::{Equipment, GroundItem, InvItem, Slot};
 use crate::sim::map::{FOV_RADIUS, Map, Tile};
 use crate::sim::point::Point;
 use crate::sim::procgen;
+use crate::sim::progression::Bonuses;
 use crate::sim::rng::GameRng;
 use crate::sim::skills::{SkillId, Skills};
 use crate::sim::spawn;
@@ -165,7 +166,17 @@ impl World {
     /// Creates a world, seeding identification from a persistent profile.
     ///
     /// Ids in `known` that no longer exist in the content are ignored.
+    #[cfg(test)]
     pub fn new_known(seed: u64, known: &BTreeSet<String>) -> Self {
+        Self::new_with(seed, known, Bonuses::default())
+    }
+
+    /// Creates a world with permanent meta-upgrade bonuses.
+    ///
+    /// `bonuses` raise the starting maximum hit points (and the starting HP),
+    /// attack, and defense. Identical seeds still produce identical dungeons:
+    /// bonuses never touch the RNG streams.
+    pub fn new_with(seed: u64, known: &BTreeSet<String>, bonuses: Bonuses) -> Self {
         let generated = procgen::generate(seed, 1);
         let disguises = build_disguises(seed);
         let mut identified: BTreeSet<&'static str> = BTreeSet::new();
@@ -176,12 +187,14 @@ impl World {
             }
         }
 
+        let max_hp = PLAYER_MAX_HP + bonuses.max_hp;
+
         let player = Player {
             pos: generated.player_start,
-            hp: PLAYER_MAX_HP,
-            max_hp: PLAYER_MAX_HP,
-            attack: PLAYER_ATTACK,
-            defense: PLAYER_DEFENSE,
+            hp: max_hp,
+            max_hp,
+            attack: PLAYER_ATTACK + bonuses.attack,
+            defense: PLAYER_DEFENSE + bonuses.defense,
             inventory: Vec::new(),
             equipment: Equipment::default(),
             statuses: Vec::new(),
@@ -1207,6 +1220,32 @@ mod tests {
         assert_eq!(world.player.hp, PLAYER_MAX_HP);
         assert_eq!(world.map.get(world.player.pos), Some(Tile::Floor));
         assert!(world.map.is_visible(world.player.pos));
+    }
+
+    #[test]
+    fn meta_bonuses_raise_the_starting_stats() {
+        let bonuses = Bonuses {
+            max_hp: 5,
+            attack: 1,
+            defense: 2,
+        };
+        let world = World::new_with(123, &BTreeSet::new(), bonuses);
+
+        assert_eq!(world.player.max_hp, PLAYER_MAX_HP + 5);
+        assert_eq!(world.player.hp, world.player.max_hp);
+        assert_eq!(world.player.attack, PLAYER_ATTACK + 1);
+        assert_eq!(world.player.defense, PLAYER_DEFENSE + 2);
+    }
+
+    #[test]
+    fn new_known_matches_new_with_default_bonuses() {
+        let known = BTreeSet::new();
+        let plain = World::new_known(55, &known);
+        let defaulted = World::new_with(55, &known, Bonuses::default());
+
+        assert_eq!(plain.player, defaulted.player);
+        assert_eq!(plain.monsters.len(), defaulted.monsters.len());
+        assert_eq!(plain.map.tiles(), defaulted.map.tiles());
     }
 
     #[test]
