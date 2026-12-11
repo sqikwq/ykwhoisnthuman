@@ -5,6 +5,7 @@
 //! and the caller excludes the returned tiles from the monster spawn pool.
 
 use crate::content::{self, ItemTemplate};
+use crate::sim::biome::BiomeId;
 use crate::sim::item::GroundItem;
 use crate::sim::map::{Map, Tile};
 use crate::sim::point::Point;
@@ -23,7 +24,16 @@ const ITEM_MAX: u32 = 10;
 const ITEM_MIN_DISTANCE: i32 = 4;
 
 /// Places the floor's items on plain floor tiles away from the player.
-pub fn spawn_items(seed: u64, floor: u32, map: &Map, player: Point) -> Vec<GroundItem> {
+///
+/// `biome` filters the catalogue: an item with a non-empty `biomes` list only
+/// spawns when its list contains the current biome.
+pub fn spawn_items(
+    seed: u64,
+    floor: u32,
+    biome: BiomeId,
+    map: &Map,
+    player: Point,
+) -> Vec<GroundItem> {
     let count = item_count(floor) as usize;
     let mut rng = GameRng::new(procgen::floor_seed(seed, floor) ^ ITEM_SEED_SALT);
 
@@ -47,7 +57,7 @@ pub fn spawn_items(seed: u64, floor: u32, map: &Map, player: Point) -> Vec<Groun
     let mut items = Vec::new();
 
     while items.len() < count && !pool.is_empty() {
-        let Some(template) = pick_template(&mut rng, floor) else {
+        let Some(template) = pick_template(&mut rng, floor, biome) else {
             break;
         };
         let index = rng.range(0, pool.len() as i32) as usize;
@@ -67,12 +77,13 @@ pub fn item_count(floor: u32) -> u32 {
     (ITEM_BASE + floor / ITEM_PER_FLOOR).min(ITEM_MAX)
 }
 
-/// Picks a floor-eligible template using the catalogue weights.
-fn pick_template(rng: &mut GameRng, floor: u32) -> Option<&'static ItemTemplate> {
+/// Picks a floor- and biome-eligible template using the catalogue weights.
+fn pick_template(rng: &mut GameRng, floor: u32, biome: BiomeId) -> Option<&'static ItemTemplate> {
     let eligible: Vec<&'static ItemTemplate> = content::items()
         .items
         .iter()
         .filter(|item| item.min_floor <= floor)
+        .filter(|item| item.biomes.is_empty() || item.biomes.iter().any(|id| id == biome.id()))
         .collect();
 
     let total: u32 = eligible.iter().map(|item| item.weight).sum();
@@ -118,7 +129,13 @@ mod tests {
 
         for seed in 0..100 {
             let generated = procgen::generate(seed, 1);
-            let items = spawn_items(seed, 1, &generated.map, generated.player_start);
+            let items = spawn_items(
+                seed,
+                1,
+                BiomeId::for_floor(1),
+                &generated.map,
+                generated.player_start,
+            );
 
             for item in &items {
                 assert!(
@@ -134,10 +151,40 @@ mod tests {
     fn placement_is_deterministic_per_seed_and_floor() {
         for floor in 1..=3 {
             let generated = procgen::generate(1234, floor);
-            let first = spawn_items(1234, floor, &generated.map, generated.player_start);
-            let second = spawn_items(1234, floor, &generated.map, generated.player_start);
+            let biome = BiomeId::for_floor(floor);
+            let first = spawn_items(1234, floor, biome, &generated.map, generated.player_start);
+            let second = spawn_items(1234, floor, biome, &generated.map, generated.player_start);
 
             assert_eq!(first, second);
         }
+    }
+
+    #[test]
+    fn forge_floors_can_spawn_embers_but_never_bog_rings() {
+        let mut saw_ember = false;
+
+        for seed in 0..200 {
+            let generated = procgen::generate(seed, 5);
+            let items = spawn_items(
+                seed,
+                5,
+                BiomeId::Forges,
+                &generated.map,
+                generated.player_start,
+            );
+
+            for item in &items {
+                assert_ne!(
+                    item.template_id, "bog_ring",
+                    "seed {seed}: a crypt ring spawned in the forges"
+                );
+
+                if item.template_id == "ember_charm" {
+                    saw_ember = true;
+                }
+            }
+        }
+
+        assert!(saw_ember, "no forge floor spawned an ember charm");
     }
 }

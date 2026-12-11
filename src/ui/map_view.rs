@@ -8,13 +8,13 @@
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 
 use crate::content;
 use crate::sim::map::Tile;
 use crate::sim::point::Point;
 use crate::sim::world::World;
-use crate::ui::{panel, theme};
+use crate::ui::{fit_text, panel, theme};
 
 /// Horizontal and vertical placement of the map inside the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +66,12 @@ fn camera(map_w: i32, map_h: i32, view_w: i32, view_h: i32, player: Point) -> Ca
 
 /// Renders the map panel in `area`.
 pub fn render(frame: &mut Frame, area: Rect, world: &World) {
-    let block = panel(&format!("Poziom {}", world.floor));
+    let biome = content::biome(world.biome());
+    let title = fit_text(
+        &format!("Piętro {} — {}", world.floor, biome.name),
+        usize::from(area.width.saturating_sub(2)),
+    );
+    let block = panel(&title);
     let inner = block.inner(area);
 
     frame.render_widget(block, area);
@@ -74,6 +79,10 @@ pub fn render(frame: &mut Frame, area: Rect, world: &World) {
     if inner.width == 0 || inner.height == 0 {
         return;
     }
+
+    let wall = theme::biome_wall(&biome.wall);
+    let floor = theme::biome_floor(&biome.floor);
+    let accent = theme::biome_accent(&biome.accent);
 
     let camera = camera(
         i32::from(world.map.width()),
@@ -101,7 +110,7 @@ pub fn render(frame: &mut Frame, area: Rect, world: &World) {
             };
 
             let visible = world.map.is_visible(point);
-            let (symbol, style) = tile_cell(tile, visible);
+            let (symbol, style) = tile_cell(tile, visible, wall, floor, accent);
 
             put_cell(
                 buffer,
@@ -168,11 +177,20 @@ pub fn render(frame: &mut Frame, area: Rect, world: &World) {
 }
 
 /// Returns the glyph and style for a tile, dimming remembered cells.
-fn tile_cell(tile: Tile, visible: bool) -> (&'static str, Style) {
+///
+/// Walls, floors, and the stairs accent come from the current biome palette;
+/// remembered cells always use [`theme::DIM`].
+fn tile_cell(
+    tile: Tile,
+    visible: bool,
+    wall: Color,
+    floor: Color,
+    accent: Color,
+) -> (&'static str, Style) {
     let (symbol, color) = match tile {
-        Tile::Wall => ("#", theme::FG),
-        Tile::Floor => (".", theme::FG),
-        Tile::StairsDown => (">", theme::ACCENT),
+        Tile::Wall => ("#", wall),
+        Tile::Floor => (".", floor),
+        Tile::StairsDown => (">", accent),
     };
 
     let color = if visible { color } else { theme::DIM };
@@ -268,7 +286,62 @@ mod tests {
         assert!(text.contains('@'), "buffer was: {text:?}");
         assert!(text.contains('#'), "buffer was: {text:?}");
         assert!(text.contains('.'), "buffer was: {text:?}");
-        assert!(text.contains("Poziom 1"), "buffer was: {text:?}");
+        assert!(
+            text.contains("Piętro 1 — Zalane Krypty"),
+            "buffer was: {text:?}"
+        );
+    }
+
+    #[test]
+    fn render_titles_the_biome_of_two_floors() {
+        let mut app = App::new(42, false);
+
+        app.world.floor = 3;
+        let scorched = draw_app(120, 40, &app);
+        assert!(
+            scorched.contains("Piętro 3 — Zgliszcza"),
+            "buffer was: {scorched:?}"
+        );
+
+        app.world.floor = 5;
+        let forges = draw_app(120, 40, &app);
+        assert!(
+            forges.contains("Piętro 5 — Kuźnie"),
+            "buffer was: {forges:?}"
+        );
+    }
+
+    #[test]
+    fn biome_title_fits_the_minimum_terminal() {
+        let app = App::new(42, false);
+        let text = draw_app(100, 30, &app);
+
+        assert!(
+            text.contains("Piętro 1 — Zalane Krypty"),
+            "buffer was: {text:?}"
+        );
+    }
+
+    #[test]
+    fn biome_palette_colors_tiles_and_dims_memory() {
+        let wall = theme::biome_wall("crypt_wall");
+        let floor = theme::biome_floor("crypt_floor");
+        let accent = theme::biome_accent("crypt_accent");
+
+        let (symbol, style) = tile_cell(Tile::Wall, true, wall, floor, accent);
+        assert_eq!(symbol, "#");
+        assert_eq!(style.fg, Some(wall));
+
+        let (symbol, style) = tile_cell(Tile::Floor, true, wall, floor, accent);
+        assert_eq!(symbol, ".");
+        assert_eq!(style.fg, Some(floor));
+
+        let (symbol, style) = tile_cell(Tile::StairsDown, true, wall, floor, accent);
+        assert_eq!(symbol, ">");
+        assert_eq!(style.fg, Some(accent));
+
+        let (_, style) = tile_cell(Tile::Floor, false, wall, floor, accent);
+        assert_eq!(style.fg, Some(theme::DIM));
     }
 
     #[test]

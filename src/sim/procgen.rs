@@ -626,7 +626,7 @@ mod tests {
     #[test]
     fn thousand_seeds_are_connected_and_have_one_stairs() {
         for seed in 0..1000u64 {
-            for floor in 1..=3 {
+            for floor in 1..=6 {
                 let generated = generate(seed, floor);
                 let map = &generated.map;
                 let walkable = collect_walkable(map);
@@ -673,7 +673,7 @@ mod tests {
     #[test]
     fn thousand_seeds_keep_start_open_and_stairs_far() {
         for seed in 0..1000u64 {
-            for floor in 1..=3 {
+            for floor in 1..=6 {
                 let generated = generate(seed, floor);
                 let map = &generated.map;
                 let stairs = stairs_point(map);

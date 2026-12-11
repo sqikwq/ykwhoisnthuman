@@ -11,13 +11,30 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
+use crate::sim::biome::BiomeId;
 use crate::sim::skills::SkillId;
 
 /// Color names accepted in `monsters.toml`.
 ///
 /// The UI maps these names to palette entries in `ui::theme`, so content never
 /// stores raw hex values.
-pub const MONSTER_COLORS: [&str; 4] = ["rat", "skeleton", "ghoul", "cultist"];
+pub const MONSTER_COLORS: [&str; 6] = ["rat", "skeleton", "ghoul", "cultist", "hound", "golem"];
+
+/// Color names accepted in `biomes.toml` for wall, floor, and accent entries.
+///
+/// As with [`MONSTER_COLORS`], the UI resolves these names to palette entries
+/// and falls back to a sane default for unknown values.
+pub const BIOME_COLORS: [&str; 9] = [
+    "crypt_wall",
+    "crypt_floor",
+    "crypt_accent",
+    "scorch_wall",
+    "scorch_floor",
+    "scorch_accent",
+    "forge_wall",
+    "forge_floor",
+    "forge_accent",
+];
 
 /// One monster species.
 #[derive(Debug, Clone, Deserialize)]
@@ -65,6 +82,45 @@ pub struct OnHit {
 pub struct MonsterDb {
     /// All monster species, in file order.
     pub monsters: Vec<MonsterTemplate>,
+}
+
+/// One monster entry in a biome's spawn pool.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BiomeMonster {
+    /// Stable id of an existing [`MonsterTemplate`].
+    pub id: String,
+    /// Relative spawn weight within the biome pool.
+    pub weight: u32,
+    /// Shallowest floor on which this entry may spawn.
+    pub min_floor: u32,
+}
+
+/// One biome: palette names, monster pool, and reserved vault slots.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BiomeTemplate {
+    /// Stable machine identifier, matching a [`BiomeId`].
+    pub id: String,
+    /// Polish display name shown in the map panel title.
+    pub name: String,
+    /// Symbolic wall color name, one of [`BIOME_COLORS`].
+    pub wall: String,
+    /// Symbolic floor color name, one of [`BIOME_COLORS`].
+    pub floor: String,
+    /// Symbolic accent color name, one of [`BIOME_COLORS`].
+    pub accent: String,
+    /// Weighted monster pool for floors owned by this biome.
+    #[serde(default)]
+    pub monsters: Vec<BiomeMonster>,
+    /// Reserved vault ids for the M7 vault pass.
+    #[serde(default)]
+    pub vaults: Vec<String>,
+}
+
+/// The full biome catalogue.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BiomeDb {
+    /// All biomes, in file order.
+    pub biome: Vec<BiomeTemplate>,
 }
 
 /// One perk unlocked when a skill reaches its level.
@@ -198,6 +254,9 @@ pub struct ItemTemplate {
     pub weight: u32,
     /// Shallowest floor on which the item may spawn.
     pub min_floor: u32,
+    /// Biome ids that may spawn this item; empty means every biome.
+    #[serde(default)]
+    pub biomes: Vec<String>,
 }
 
 /// The full item catalogue plus the unknown-item appearance pools.
@@ -271,6 +330,16 @@ static UPGRADES: LazyLock<UpgradeDb> = LazyLock::new(|| {
     db
 });
 
+static BIOMES: LazyLock<BiomeDb> = LazyLock::new(|| {
+    let db: BiomeDb = match toml::from_str(include_str!("biomes.toml")) {
+        Ok(db) => db,
+        Err(error) => panic!("invalid biomes.toml: {error}"),
+    };
+
+    validate_biomes(&db);
+    db
+});
+
 /// Returns the validated monster catalogue.
 pub fn monsters() -> &'static MonsterDb {
     &MONSTERS
@@ -289,6 +358,23 @@ pub fn skills() -> &'static SkillDb {
 /// Returns the validated upgrade catalogue.
 pub fn upgrades() -> &'static UpgradeDb {
     &UPGRADES
+}
+
+/// Returns the validated biome catalogue.
+pub fn biomes() -> &'static BiomeDb {
+    &BIOMES
+}
+
+/// Looks up a biome template by its stable id.
+///
+/// Validation guarantees that every [`BiomeId`] has a template, so this never
+/// panics on the built-in catalogue.
+pub fn biome(id: BiomeId) -> &'static BiomeTemplate {
+    biomes()
+        .biome
+        .iter()
+        .find(|biome| biome.id == id.id())
+        .expect("biomes.toml defines every BiomeId")
 }
 
 /// Looks up a skill template by its stable id.
@@ -448,6 +534,15 @@ fn validate(db: &ItemDb) {
             item.max_hp
         );
         assert!(item.weight > 0, "item `{}` has zero spawn weight", item.id);
+
+        for biome in &item.biomes {
+            assert!(
+                BiomeId::from_id(biome).is_some(),
+                "item `{}` lists unknown biome `{}`",
+                item.id,
+                biome
+            );
+        }
 
         match item.kind {
             ItemKind::Potion | ItemKind::Scroll => assert!(
@@ -627,22 +722,142 @@ fn validate_upgrades(db: &UpgradeDb) {
     }
 }
 
+/// Checks the biome catalogue invariants.
+fn validate_biomes(db: &BiomeDb) {
+    assert_eq!(
+        db.biome.len(),
+        BiomeId::ALL.len(),
+        "biomes.toml must define exactly {} biomes",
+        BiomeId::ALL.len()
+    );
+
+    for biome in &db.biome {
+        assert!(
+            BiomeId::from_id(&biome.id).is_some(),
+            "biome `{}` is not a known BiomeId",
+            biome.id
+        );
+        assert!(
+            !biome.name.is_empty(),
+            "biome `{}` has an empty name",
+            biome.id
+        );
+
+        for (label, color) in [
+            ("wall", &biome.wall),
+            ("floor", &biome.floor),
+            ("accent", &biome.accent),
+        ] {
+            assert!(
+                BIOME_COLORS.contains(&color.as_str()),
+                "biome `{}` uses unknown {label} color `{color}`",
+                biome.id
+            );
+        }
+
+        assert!(
+            !biome.monsters.is_empty(),
+            "biome `{}` must define at least one monster",
+            biome.id
+        );
+
+        for spawn in &biome.monsters {
+            assert!(
+                monster(&spawn.id).is_some(),
+                "biome `{}` lists unknown monster `{}`",
+                biome.id,
+                spawn.id
+            );
+            assert!(
+                spawn.weight > 0,
+                "biome `{}` monster `{}` has zero weight",
+                biome.id,
+                spawn.id
+            );
+            assert!(
+                spawn.min_floor >= 1,
+                "biome `{}` monster `{}` has min_floor 0",
+                biome.id,
+                spawn.id
+            );
+        }
+
+        for (index, vault) in biome.vaults.iter().enumerate() {
+            assert!(
+                !vault.is_empty(),
+                "biome `{}` has an empty vault id",
+                biome.id
+            );
+            assert!(
+                !biome.vaults[index + 1..].contains(vault),
+                "biome `{}` has duplicate vault `{vault}`",
+                biome.id
+            );
+        }
+    }
+
+    for (index, biome) in db.biome.iter().enumerate() {
+        assert!(
+            !db.biome[index + 1..]
+                .iter()
+                .any(|other| other.id == biome.id),
+            "duplicate biome id `{}`",
+            biome.id
+        );
+    }
+
+    for biome_id in BiomeId::ALL {
+        assert!(
+            db.biome.iter().any(|biome| biome.id == biome_id.id()),
+            "biomes.toml is missing biome `{}`",
+            biome_id.id()
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn catalogue_loads_and_contains_the_four_species() {
+    fn catalogue_loads_and_contains_the_six_species() {
         let db = monsters();
 
-        assert_eq!(db.monsters.len(), 4);
+        assert_eq!(db.monsters.len(), 6);
 
-        for id in ["rat", "skeleton", "ghoul", "cultist"] {
+        for id in ["rat", "skeleton", "ghoul", "cultist", "hound", "golem"] {
             assert!(
                 db.monsters.iter().any(|monster| monster.id == id),
                 "missing monster `{id}`"
             );
         }
+    }
+
+    #[test]
+    fn biome_species_match_the_design() {
+        let hound = monster("hound").expect("hound exists");
+        assert_eq!(hound.name, "Zgliszczowy ogar");
+        assert_eq!(hound.glyph, 'h');
+        assert_eq!((hound.hp, hound.attack, hound.defense), (9, 4, 1));
+        assert_eq!(
+            (hound.xp, hound.flee_hp_percent, hound.noise_radius),
+            (10, 30, 6)
+        );
+        assert_eq!(hound.color, "hound");
+        let on_hit = hound.on_hit.as_ref().expect("hound inflicts bleed");
+        assert_eq!(on_hit.status, "bleed");
+        assert_eq!((on_hit.chance, on_hit.turns), (25, 2));
+
+        let golem = monster("golem").expect("golem exists");
+        assert_eq!(golem.name, "Kuźniczy golem");
+        assert_eq!(golem.glyph, 'G');
+        assert_eq!((golem.hp, golem.attack, golem.defense), (22, 8, 4));
+        assert_eq!(
+            (golem.xp, golem.flee_hp_percent, golem.noise_radius),
+            (30, 0, 2)
+        );
+        assert_eq!(golem.color, "golem");
+        assert!(golem.on_hit.is_none());
     }
 
     #[test]
@@ -662,10 +877,10 @@ mod tests {
     }
 
     #[test]
-    fn item_catalogue_loads_with_the_eleven_definitions() {
+    fn item_catalogue_loads_with_the_thirteen_definitions() {
         let db = items();
 
-        assert_eq!(db.items.len(), 11);
+        assert_eq!(db.items.len(), 13);
         assert_eq!(db.potion_appearances.len(), 6);
         assert_eq!(db.scroll_appearances.len(), 4);
 
@@ -676,6 +891,8 @@ mod tests {
             "chain_mail",
             "ring_protection",
             "amulet_health",
+            "ember_charm",
+            "bog_ring",
             "potion_healing",
             "potion_vigor",
             "potion_strength",
@@ -701,6 +918,61 @@ mod tests {
 
         let scroll = item("scroll_mapping").expect("scroll exists");
         assert_eq!(scroll.effect, Some(Effect::MagicMapping));
+
+        let ember = item("ember_charm").expect("ember charm exists");
+        assert_eq!(ember.name, "Węglowy talizman");
+        assert_eq!(ember.kind, ItemKind::Accessory);
+        assert_eq!((ember.attack, ember.defense), (1, 0));
+        assert_eq!((ember.weight, ember.min_floor), (2, 3));
+        assert_eq!(ember.biomes, vec!["forges".to_owned()]);
+
+        let bog = item("bog_ring").expect("bog ring exists");
+        assert_eq!(bog.name, "Pierścień z mokradła");
+        assert_eq!(bog.kind, ItemKind::Ring);
+        assert_eq!((bog.attack, bog.defense), (0, 1));
+        assert_eq!((bog.weight, bog.min_floor), (2, 3));
+        assert_eq!(bog.biomes, vec!["crypts".to_owned()]);
+
+        // Unfiltered items spawn everywhere.
+        assert!(sword.biomes.is_empty());
+    }
+
+    #[test]
+    fn biome_catalogue_covers_the_three_biomes() {
+        let db = biomes();
+
+        assert_eq!(db.biome.len(), 3);
+
+        for biome_id in BiomeId::ALL {
+            let biome = biome(biome_id);
+            assert_eq!(biome.id, biome_id.id());
+            assert!(!biome.name.is_empty());
+            assert!(!biome.monsters.is_empty());
+            assert!(biome.vaults.is_empty());
+        }
+
+        assert_eq!(biome(BiomeId::Crypts).name, "Zalane Krypty");
+        assert_eq!(biome(BiomeId::Scorched).name, "Zgliszcza");
+        assert_eq!(biome(BiomeId::Forges).name, "Kuźnie");
+
+        let crypts = biome(BiomeId::Crypts);
+        assert_eq!(crypts.wall, "crypt_wall");
+        assert_eq!(crypts.floor, "crypt_floor");
+        assert_eq!(crypts.accent, "crypt_accent");
+        assert!(
+            crypts
+                .monsters
+                .iter()
+                .any(|spawn| spawn.id == "rat" && spawn.min_floor == 1)
+        );
+
+        let forges = biome(BiomeId::Forges);
+        assert!(
+            forges
+                .monsters
+                .iter()
+                .any(|spawn| spawn.id == "golem" && spawn.min_floor == 5)
+        );
     }
 
     #[test]
@@ -823,6 +1095,14 @@ mod tests {
             .find(|item| item.kind == ItemKind::Potion)
             .expect("a potion exists");
         potion.effect = Some(Effect::Strength(0));
+        validate(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "lists unknown biome")]
+    fn validation_rejects_unknown_item_biomes() {
+        let mut db = copy_db();
+        db.items[0].biomes = vec!["swamp".to_owned()];
         validate(&db);
     }
 
@@ -980,5 +1260,65 @@ mod tests {
         let mut db = copy_upgrades();
         db.upgrade[0].description.clear();
         validate_upgrades(&db);
+    }
+
+    fn copy_biomes() -> BiomeDb {
+        biomes().clone()
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate biome id")]
+    fn biome_validation_rejects_duplicate_ids() {
+        let mut db = copy_biomes();
+        db.biome[1].id = db.biome[0].id.clone();
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not a known BiomeId")]
+    fn biome_validation_rejects_unknown_ids() {
+        let mut db = copy_biomes();
+        db.biome[0].id = "swamp".to_owned();
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown wall color")]
+    fn biome_validation_rejects_unknown_colors() {
+        let mut db = copy_biomes();
+        db.biome[0].wall = "neon_pink".to_owned();
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "lists unknown monster")]
+    fn biome_validation_rejects_unknown_monsters() {
+        let mut db = copy_biomes();
+        db.biome[0].monsters[0].id = "dragon".to_owned();
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "has zero weight")]
+    fn biome_validation_rejects_zero_weights() {
+        let mut db = copy_biomes();
+        db.biome[0].monsters[0].weight = 0;
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "has min_floor 0")]
+    fn biome_validation_rejects_zero_min_floor() {
+        let mut db = copy_biomes();
+        db.biome[0].monsters[0].min_floor = 0;
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "must define exactly 3 biomes")]
+    fn biome_validation_rejects_a_missing_biome() {
+        let mut db = copy_biomes();
+        db.biome.pop();
+        validate_biomes(&db);
     }
 }

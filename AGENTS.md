@@ -27,7 +27,7 @@ Zmiana kodu bez aktualizacji obu plików = nieukończone zadanie.
 - **Stack:** Rust (edition 2024) + `ratatui` + `crossterm`, dane w TOML (`toml` crate).
 - **Zasada nadrzędna:** logika w `src/sim/` nie może zależeć od UI. Symulacja jest
   deterministyczna (seed) i testowalna headless.
-- **Dane gry** (potwory, itemy, skille, ulepszenia meta, vaulty) trzymamy w
+- **Dane gry** (potwory, itemy, skille, ulepszenia meta, biomy, vaulty) trzymamy w
   `src/content/` (TOML), nie hardkodujemy ich w logice. `content` może być
   czytane przez `sim` i `ui`, ale sam nie zna ani symulacji, ani terminala.
 
@@ -66,6 +66,12 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
 - `src/sim/` nie importuje `ratatui` ani `crossterm`. Każda zmiana stanu jest
   deterministyczna i testowalna headless.
 - `Point` (`sim/point.rs`) — współrzędne kratowe (`i32`), `Display` w formacie `x,y`.
+- `BiomeId` (`sim/biome.rs`) — trzy biomy (`Crypts`/`Scorched`/`Forges`) ze
+  stabilnymi id (`crypts`/`scorched`/`forges`); `for_floor(floor)` mapuje
+  1–2 Krypty, 3–4 Zgliszcza, 5–6 Kuźnie i powtarza cykl co 6 pięter.
+  `World::biome()` wyprowadza biom z piętra, więc zapis nie przechowuje biomu.
+  Palety i pule (potwory z wagami + `min_floor`, zarezerwowane `vaults`)
+  pochodzą z `content/biomes.toml` (`content::biome(BiomeId)`, `content::biomes()`).
 - `Bonuses` (`sim/progression.rs`) — czysta struktura `max_hp`/`attack`/`defense`
   sumująca trwałe ulepszenia profilu. `World::new_with(seed, known, bonuses)`
   dodaje je do startowych statystyk (maks. HP, HP, atak, obrona) bez wpływu na
@@ -113,6 +119,8 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   `identified` jest seedowane z profilu przez `World::new_with`.
 - Potwory (`sim/entity.rs`) mają `&'static MonsterTemplate` z contentu, `hp`,
   `AiState` (`Asleep`/`Patrol`/`Chase`/`Flee`/`Investigate`) i ostatni znany cel.
+  Katalog ma 6 gatunków (`rat`, `skeleton`, `ghoul`, `cultist`, `hound`, `golem`);
+  `hound` nakłada krwawienie, `golem` jest wolnym, pancernym stworzeniem Kuźni.
 - Walka (`sim/combat.rs`): `dmg = (attack - defense/2).max(1) + rng.range(-2, 3)`,
   potem `.max(1)`; 10% szansy na kryt podwajający obrażenia. Bump na kafel
   potwora = atak gracza (gracz się nie rusza, tura mija, zawsze trafia). Potwór
@@ -133,8 +141,11 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   ani spawnu, ani procgenu.
 - Spawn potworów: liczba `(3 + floor * 2).min(18)`, kafle `Floor`, nie na graczu,
   nie na schodach, dystans Chebysheva od startu ≥ 10 (relaksowany tylko na
-  mikro-mapach), bez duplikatów. Piętro 1 losuje wyłącznie `rat`/`skeleton`
-  50/50; od piętra 2 cały katalog z równymi wagami.
+  mikro-mapach), bez duplikatów. Pula pochodzi z biomu piętra
+  (`content::biome(BiomeId::for_floor(floor))`): wpisy z `min_floor <= floor`
+  losowane wagami z TOML. Na piętrze 1 (Krypty) wypadają wyłącznie `rat` i
+  `skeleton` 50/50, bo głębsze wpisy mają `min_floor = 2`; od piętra 2 dochodzą
+  `ghoul`/`cultist`, a Zgliszcza i Kuźnie mają własne pule.
 - Procgen: nieparzyste piętra BSP, parzyste cellular automata. Po generacji
   następuje jednoprzebiegowe łączenie komponentów L-korytarzami oraz walidacja:
   flood fill od gracza, dokładnie jedna `StairsDown`, minimum 25% podłogi,
@@ -149,20 +160,22 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   `visible`/`explored`.
 - Kamera (`ui/map_view.rs`): okno o rozmiarze panelu wyśrodkowane na graczu,
   offset `clamp(0, mapa - widok)`; mapa mniejsza niż widok jest centrowana.
+  Tytuł panelu to `Piętro N — <nazwa biomu>` (przycinany do szerokości).
   Glify: `#` ściana, `.` podłoga, `>` schody, `@` gracz, potwory własne glify
-  (`r`/`s`/`g`/`c`) z koloru contentu, przedmioty własne glify z TOML i kolor
-  wg `ItemKind` (`theme::item_color`). Kolejność: kafel → przedmiot → potwór →
-  gracz; przedmioty i potwory rysowane tylko gdy `map.is_visible`, pamiętane
-  kafle są przyciemnione (`theme::DIM`).
+  (`r`/`s`/`g`/`c`/`h`/`G`) z koloru contentu, przedmioty własne glify z TOML i
+  kolor wg `ItemKind` (`theme::item_color`). Ściany/podłogi/schody używają palety
+  biomu (`theme::biome_wall/floor/accent`), a zapamiętane kafle są przyciemnione
+  (`theme::DIM`). Kolejność: kafel → przedmiot → potwór → gracz; przedmioty i
+  potwory rysowane tylko gdy `map.is_visible`.
 
 ## Struktura katalogów
 
 ```
 src/main.rs        // clap + pętla gry
 src/app.rs         // stan aplikacji, klawisze, autosave, restart, raport śmierci
-src/sim/           // mapa, FOV, walka, AI, itemy, skille, statusy, procgen, rng, progression
+src/sim/           // mapa, FOV, walka, AI, itemy, skille, statusy, biomy, procgen, rng, progression
 src/ui/            // layout, map_view, sidebar, hud, log, theme, inventory, meta
-src/content/       // dane w TOML (potwory, itemy, umiejętności/perki, ulepszenia)
+src/content/       // dane w TOML (potwory, itemy, umiejętności/perki, ulepszenia, biomy)
 src/meta/          // profile.rs — trwały profil gracza (v2)
 src/save.rs        // zapis/odczyt JSON, migracje
 ```
@@ -273,9 +286,13 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
 - Postęp umiejętności (`sim/skills.rs`) i statusy (`sim/status.rs`) są częścią
   stanu symulacji i zapisu; wszelkie teksty (nazwy umiejętności, statusów,
   przyczyn śmierci) powstają w UI z danych, nie w `sim`.
-- `content::skill(SkillId)` to jedyny wyjątek od zasady „content nie zna sim”:
-  `content` importuje lekki, czysty `SkillId` do wyszukiwania szablonów. Nie
-  przenosić tam logiki symulacji.
+- `content::skill(SkillId)` i `content::biome(BiomeId)` to jedyne wyjątki od
+  zasady „content nie zna sim”: `content` importuje lekkie, czyste typy
+  `SkillId`/`BiomeId` do wyszukiwania szablonów. Nie przenosić tam logiki
+  symulacji.
+- Spawn itemów (`sim/spawn.rs`) filtruje katalog po `min_floor` i opcjonalnym
+  `biomes` z `items.toml` (puste = wszystkie biomy); pule korzystają z własnego
+  strumienia RNG, więc determinizm jest niezależny od akcji gracza.
 - Log (`ui/log.rs`) trzyma ostatnie 50 linii (HUD pokazuje 3) i jako jedyny
   tłumaczy `Event` na polskie, kolorowe komunikaty. `sim` nie zawiera tekstów UI.
 - Proporcje layoutu liczy wyłącznie `src/ui/layout.rs::compute` — jedno źródło

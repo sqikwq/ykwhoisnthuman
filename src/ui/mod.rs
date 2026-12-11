@@ -258,7 +258,7 @@ mod tests {
         let text = draw(120, 40, &app);
 
         assert!(text.contains("Skille"), "buffer was: {text:?}");
-        assert!(text.contains("Poziom 1"), "buffer was: {text:?}");
+        assert!(text.contains("Piętro 1"), "buffer was: {text:?}");
         assert!(text.contains("HP 50/50"), "buffer was: {text:?}");
         assert!(text.contains("MP 0/0"), "buffer was: {text:?}");
         assert!(text.contains("XP 0/200"), "buffer was: {text:?}");
@@ -393,7 +393,7 @@ mod tests {
 
         assert!(text.contains("Terminal za maly"), "buffer was: {text:?}");
         assert!(text.contains("wymagane 100x30, masz 60x20"));
-        assert!(!text.contains("Poziom 1"), "buffer was: {text:?}");
+        assert!(!text.contains("Piętro 1"), "buffer was: {text:?}");
     }
 
     #[test]

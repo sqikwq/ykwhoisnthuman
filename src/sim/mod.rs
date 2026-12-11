@@ -5,6 +5,7 @@
 
 pub mod action;
 pub mod ai;
+pub mod biome;
 pub mod combat;
 pub mod entity;
 pub mod event;

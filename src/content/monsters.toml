@@ -49,3 +49,28 @@ xp = 15
 flee_hp_percent = 35
 noise_radius = 4
 color = "cultist"
+
+[[monsters]]
+id = "hound"
+name = "Zgliszczowy ogar"
+glyph = "h"
+hp = 9
+attack = 4
+defense = 1
+xp = 10
+flee_hp_percent = 30
+noise_radius = 6
+color = "hound"
+on_hit = { status = "bleed", chance = 25, turns = 2 }
+
+[[monsters]]
+id = "golem"
+name = "Kuźniczy golem"
+glyph = "G"
+hp = 22
+attack = 8
+defense = 4
+xp = 30
+flee_hp_percent = 0
+noise_radius = 2
+color = "golem"

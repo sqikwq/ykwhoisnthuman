@@ -3,7 +3,8 @@
 # `effect` is required for potions and scrolls and forbidden for weapons and
 # armour. Glyphs are single characters the map view draws on the floor.
 # `min_floor` excludes an item from shallower floors; `weight` is the relative
-# chance used by the item spawner.
+# chance used by the item spawner. An optional `biomes` list restricts an item
+# to those biome ids; an empty list means every biome.
 
 [[items]]
 id = "rusty_sword"
@@ -70,6 +71,30 @@ defense = 0
 max_hp = 10
 weight = 8
 min_floor = 2
+
+[[items]]
+id = "ember_charm"
+name = "Węglowy talizman"
+kind = "accessory"
+glyph = '='
+attack = 1
+defense = 0
+max_hp = 0
+weight = 2
+min_floor = 3
+biomes = ["forges"]
+
+[[items]]
+id = "bog_ring"
+name = "Pierścień z mokradła"
+kind = "ring"
+glyph = '='
+attack = 0
+defense = 1
+max_hp = 0
+weight = 2
+min_floor = 3
+biomes = ["crypts"]
 
 [[items]]
 id = "potion_healing"

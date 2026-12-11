@@ -45,6 +45,29 @@ pub const SKELETON: Color = Color::Rgb(206, 206, 178);
 pub const GHOUL: Color = Color::Rgb(134, 170, 108);
 /// Cultist glyph color.
 pub const CULTIST: Color = Color::Rgb(178, 112, 168);
+/// Scorched hound glyph color.
+pub const HOUND: Color = Color::Rgb(214, 122, 74);
+/// Forge golem glyph color.
+pub const GOLEM: Color = Color::Rgb(164, 158, 148);
+
+/// Crypt wall palette entry.
+pub const CRYPT_WALL: Color = Color::Rgb(68, 96, 92);
+/// Crypt floor palette entry.
+pub const CRYPT_FLOOR: Color = Color::Rgb(94, 124, 112);
+/// Crypt accent palette entry.
+pub const CRYPT_ACCENT: Color = Color::Rgb(126, 194, 176);
+/// Scorched wall palette entry.
+pub const SCORCH_WALL: Color = Color::Rgb(94, 62, 50);
+/// Scorched floor palette entry.
+pub const SCORCH_FLOOR: Color = Color::Rgb(122, 86, 64);
+/// Scorched accent palette entry.
+pub const SCORCH_ACCENT: Color = Color::Rgb(228, 142, 84);
+/// Forge wall palette entry.
+pub const FORGE_WALL: Color = Color::Rgb(84, 78, 74);
+/// Forge floor palette entry.
+pub const FORGE_FLOOR: Color = Color::Rgb(112, 104, 92);
+/// Forge accent palette entry.
+pub const FORGE_ACCENT: Color = Color::Rgb(232, 168, 88);
 
 /// Weapon glyph color.
 pub const ITEM_WEAPON: Color = Color::Rgb(204, 148, 92);
@@ -69,7 +92,45 @@ pub fn monster_color(name: &str) -> Color {
         "skeleton" => SKELETON,
         "ghoul" => GHOUL,
         "cultist" => CULTIST,
+        "hound" => HOUND,
+        "golem" => GOLEM,
         _ => FG,
+    }
+}
+
+/// Maps a symbolic biome wall color name to a palette entry.
+///
+/// Unknown names fall back to the muted border color instead of panicking.
+pub fn biome_wall(name: &str) -> Color {
+    match name {
+        "crypt_wall" => CRYPT_WALL,
+        "scorch_wall" => SCORCH_WALL,
+        "forge_wall" => FORGE_WALL,
+        _ => BORDER,
+    }
+}
+
+/// Maps a symbolic biome floor color name to a palette entry.
+///
+/// Unknown names fall back to the muted text color instead of panicking.
+pub fn biome_floor(name: &str) -> Color {
+    match name {
+        "crypt_floor" => CRYPT_FLOOR,
+        "scorch_floor" => SCORCH_FLOOR,
+        "forge_floor" => FORGE_FLOOR,
+        _ => MUTED,
+    }
+}
+
+/// Maps a symbolic biome accent color name to a palette entry.
+///
+/// Unknown names fall back to the default accent instead of panicking.
+pub fn biome_accent(name: &str) -> Color {
+    match name {
+        "crypt_accent" => CRYPT_ACCENT,
+        "scorch_accent" => SCORCH_ACCENT,
+        "forge_accent" => FORGE_ACCENT,
+        _ => ACCENT,
     }
 }
 
@@ -121,4 +182,28 @@ pub const fn active_tab() -> Style {
 /// Style for a progress delta line.
 pub const fn delta(positive: bool) -> Style {
     Style::new().fg(if positive { DELTA_POS } else { DELTA_NEG })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn biome_colors_resolve_and_fall_back() {
+        assert_eq!(biome_wall("crypt_wall"), CRYPT_WALL);
+        assert_eq!(biome_floor("scorch_floor"), SCORCH_FLOOR);
+        assert_eq!(biome_accent("forge_accent"), FORGE_ACCENT);
+
+        // Unknown names must never panic and use a readable default.
+        assert_eq!(biome_wall("missing"), BORDER);
+        assert_eq!(biome_floor("missing"), MUTED);
+        assert_eq!(biome_accent("missing"), ACCENT);
+    }
+
+    #[test]
+    fn biome_monster_colors_resolve() {
+        assert_eq!(monster_color("hound"), HOUND);
+        assert_eq!(monster_color("golem"), GOLEM);
+        assert_eq!(monster_color("missing"), FG);
+    }
 }

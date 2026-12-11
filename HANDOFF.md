@@ -10,8 +10,9 @@ renderowany przez `ratatui` + `crossterm`, z danymi gry w TOML. Symulacja (`src/
 jest deterministyczna (seed + `ChaCha8Rng`), niezależna od UI i testowalna headless.
 Ukończone są etapy M0–M6: szkielet, layout Preset A, mapa/FOV/kamera, walka/AI,
 przedmioty/ekwipunek z zapisem JSON i trwałym profilem, skille, perki i statusy
-oraz meta-progresja z raportem próby. Następny etap to **M7 — zawartość i
-balans**; od tego miejsca zaczynaj pracę.
+oraz meta-progresja z raportem próby. Trwa etap **M7 — zawartość i balans**:
+wdrożono biomy (1/4), kolejne części to bossy/minibossy, bestiariusz i zegar
+zagłady. Od tego miejsca zaczynaj pracę.
 
 ## 2. Stan na dziś
 
@@ -21,8 +22,8 @@ balans**; od tego miejsca zaczynaj pracę.
 | Branch | `laptop` |
 | Ostatni commit | `8d6166a` |
 | Etapy ukończone | M0, M1, M2, M3, M4, M5, M6 |
-| Następny etap | M7 — Zawartość i balans |
-| Testy | **251 passed**, 0 failed |
+| Następny etap | M7 — Zawartość i balans (biomy: 1/4 gotowe) |
+| Testy | **271 passed**, 0 failed |
 | CI | zielone: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build`, `cargo test` |
 | Toolchain | Rust **1.88.0** (`rust-toolchain.toml`, komponenty `rustfmt`, `clippy`) |
 
@@ -98,11 +99,13 @@ src/test_util.rs     // TempDir dla testów (tylko #[cfg(test)])
 src/meta/mod.rs      // re-eksport profilu, RunRecord, DeathReport, BuyError
 src/meta/profile.rs  // profile.json v2: known_items, rekordy, insighty, upgrades (ŹRÓDŁO PRAWDY profilu)
 src/content/mod.rs   // ładowanie i walidacja TOML przez include_str! + LazyLock
-src/content/monsters.toml // 4 gatunki: szczur, szkielet, ghul, kultysta (+ on_hit)
-src/content/items.toml    // 11 itemów + pule wyglądów mikstur/zwojów
+src/content/monsters.toml // 6 gatunków: szczur, szkielet, ghul, kultysta, ogar, golem (+ on_hit)
+src/content/items.toml    // 13 itemów + pule wyglądów mikstur/zwojów (+ filtr biomów)
+src/content/biomes.toml   // 3 biomy: palety, pule potworów z wagami, puste vaulty
 src/content/skills.toml   // 5 umiejętności + po jednym perku
 src/content/upgrades.toml // 3 ulepszenia meta: witalność, potęga, ochrona
 src/sim/mod.rs       // deklaracje modułów
+src/sim/biome.rs     // BiomeId + mapowanie pięter na biomy (cykl 6 pięter)
 src/sim/world.rs     // World, Player, GameState/Cause, World::step/ new_with, spawn, disguise (ŹRÓDŁO PRAWDY mutacji)
 src/sim/progression.rs // Bonuses (max_hp/attack/defense) z profilu
 src/sim/action.rs    // Action: Move/Wait/Descend/Pickup/Use/Equip/Drop/Unequip
@@ -156,12 +159,21 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - **FOV i kamera:** `map::visible_tiles` / `visible_tiles_into` to czyste funkcje
   używane przez `compute_fov` i percepcję potworów (promień 8, 8 oktantów); kamera
   w `ui/map_view.rs` centruje na graczu i clampuje do krawędzi mapy.
-- **Content:** `monsters.toml`, `items.toml`, `skills.toml` i `upgrades.toml`
-  wkompilowane przez `include_str!`; walidacja `LazyLock` panikuje na duplikaty,
-  złe glify, brak/nielegalny efekt, ujemne statystyki, zerową wagę, złe `on_hit`
-  (status spoza `poison`/`bleed`, chance > 100, turns < 1) oraz złe ulepszenia
-  (zerowy bonus, `cost`/`max_level` < 1, nieistniejący prerekwizyt). Katalog:
-  4 potwory, 11 itemów, 5 umiejętności z perkami, 3 ulepszenia meta.
+- **Content:** `monsters.toml`, `items.toml`, `skills.toml`, `upgrades.toml`
+  i `biomes.toml` wkompilowane przez `include_str!`; walidacja `LazyLock` panikuje
+  na duplikaty, złe glify, brak/nielegalny efekt, ujemne statystyki, zerową wagę,
+  złe `on_hit` (status spoza `poison`/`bleed`, chance > 100, turns < 1), złe
+  ulepszenia (zerowy bonus, `cost`/`max_level` < 1, nieistniejący prerekwizyt)
+  oraz złe biomy (nieznany `BiomeId`, kolor spoza `BIOME_COLORS`, nieistniejący
+  potwór, waga 0, `min_floor` 0). Katalog: 6 potworów, 13 itemów, 5 umiejętności
+  z perkami, 3 ulepszenia meta, 3 biomy.
+- **Biomy:** `sim/biome.rs::BiomeId` mapuje piętra 1–2 Krypty, 3–4 Zgliszcza,
+  5–6 Kuźnie i powtarza cykl; `World::biome()` liczy biom z `floor`, więc zapis
+  go nie przechowuje. `content/biomes.toml` trzyma nazwy, palety
+  `crypt/scorch/forge` i ważone pule potworów z `min_floor` (`hound` od 3,
+  `golem` od 5). `sim/spawn.rs` filtruje itemy po opcjonalnym `biomes`
+  (`ember_charm` tylko Kuźnie, `bog_ring` tylko Krypty). Piętro 1 nadal losuje
+  wyłącznie szczura i szkielet.
 - **Umiejętności i statusy:** XP/poziomy w `sim/skills.rs` (kumulatywne, 40/poziom),
   statusy w `sim/status.rs`; `Player::attack_total()` dolicza bonus Siły.
   Perki są informacyjne i wyświetlane w sidebarze po osiągnięciu poziomu.
@@ -195,6 +207,7 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - [x] Ruch i tury: `hjkl`/strzałki/`yubn`, `.`/`5`, schody `>`, zmiana piętra, blokada ścian.
 - [x] Walka: obrażenia, 10% kryt, bump-atak, śmierć, restart `r`, ekran śmierci.
 - [x] Potwory: 4 gatunki, AI `Asleep`/`Patrol`/`Chase`/`Flee`/`Investigate`, A*, hałas.
+- [x] Biomy M7 (1/4): `BiomeId` z mapowaniem pięter, `biomes.toml` (palety + pule), `hound`/`golem`, itemy `ember_charm`/`bog_ring` z filtrem biomów, paleta kafli i tytuł `Piętro N — Biom`, sweep 1000 seedów × piętra 1–6.
 - [x] Itemy: 4 sloty, mikstury/zwoje, pickup/use/equip/drop, identyfikacja, itemy na mapie w FOV.
 - [x] Save/profil: atomowy JSON v1, autosave, permadeath, `known_items` przeżywające śmierć.
 - [x] UI: overlay ekwipunku `i` (nawigacja, `e`, `d`), HUD z HP, sprzętem i sumami ataku/obrony.
@@ -229,7 +242,7 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 
 Cel z `roadmap.md`: zawartość i balans. Punkt startowy:
 
-1. **Biomy** — 3 zestawy kafli/palety/tabel spawnu (Zalane Krypty, Zgliszcza, Kuźnie) wybierane po piętrze.
+1. **Biomy** — 3 zestawy kafli/palety/tabel spawnu (Zalane Krypty, Zgliszcza, Kuźnie) wybierane po piętrze. **(1/4 gotowe: 2026-12-11)**
 2. **Bossy i minibossy** — własne szablony, gwarantowany spawn na piętrze progowym, nagroda.
 3. **Bestiariusz** — trwała wiedza o słabościach potworów, czytana z profilu.
 4. **Mutacje/klątwy** — tradeoffy nakładane przy zejściu; wpływ na statystyki i AI.
@@ -258,10 +271,13 @@ cargo test
 
 | Sprawdzenie | Komenda | Oczekiwany wynik |
 |---|---|---|
-| Wszystkie testy | `cargo test` | **251 passed**, 0 failed |
-| Sweep 1000 seedów (mapy) | `cargo test thousand_seeds_are_connected_and_have_one_stairs` | ok |
-| Sweep 1000 seedów (potwory) | `cargo test thousand_seeds_spawn_valid_monsters_on_three_floors` | ok |
-| Sweep 1000 seedów (itemy) | `cargo test thousand_seeds_spawn_valid_items_on_three_floors` | ok |
+| Wszystkie testy | `cargo test` | **271 passed**, 0 failed |
+| Sweep 1000 seedów (mapy) | `cargo test thousand_seeds_are_connected_and_have_one_stairs` | ok (piętra 1–6) |
+| Sweep 1000 seedów (potwory) | `cargo test thousand_seeds_spawn_valid_monsters_on_six_floors` | ok |
+| Sweep 1000 seedów (itemy) | `cargo test thousand_seeds_spawn_valid_items_on_six_floors` | ok |
+| Biomy: cykl pięter | `cargo test sim::biome::tests` | ok |
+| Biomy: pule potworów/itemów | `cargo test sim::world::tests::biome_pools_follow_the_floor` oraz `sim::spawn::tests::forge_floors` | ok |
+| Biomy: tytuł i paleta mapy | `cargo test ui::map_view::tests::biome` | ok |
 | Roundtrip zapisu v2 | `cargo test save::tests::roundtrip_preserves_the_run_state` | ok |
 | Migracja v1→v2 i odrzucenie v3 | `cargo test save::tests::version_` | ok |
 | Profil v2 i migracja | `cargo test meta::profile::tests::profile_v2` oraz `version_one_profile` | ok |
@@ -282,4 +298,4 @@ cargo test
 | PTY smoke | ręcznie: `cargo run -- --seed 1 --new --save-dir /tmp/ykw-smoke`, zagraj turę, wyjdź `q` | terminal wraca do normalnego trybu, brak paniki |
 
 Uwaga: `cargo run` jest interaktywne (TUI) — agent nie uruchamia go w testach.
-Liczbę 251 weryfikuje sama komenda `cargo test`.
+Liczbę 271 weryfikuje sama komenda `cargo test`.

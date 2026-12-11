@@ -1,0 +1,45 @@
+# Biome catalogue. Colors are symbolic names resolved by the UI theme.
+#
+# `monsters` is the spawn pool for floors owned by this biome. An entry is
+# eligible when `min_floor <= floor`; `weight` sets the relative chance.
+# `vaults` is reserved for the M7 vault pass and stays empty for now.
+
+[[biome]]
+id = "crypts"
+name = "Zalane Krypty"
+wall = "crypt_wall"
+floor = "crypt_floor"
+accent = "crypt_accent"
+monsters = [
+    { id = "rat", weight = 50, min_floor = 1 },
+    { id = "skeleton", weight = 50, min_floor = 1 },
+    { id = "ghoul", weight = 30, min_floor = 2 },
+    { id = "cultist", weight = 30, min_floor = 2 },
+]
+vaults = []
+
+[[biome]]
+id = "scorched"
+name = "Zgliszcza"
+wall = "scorch_wall"
+floor = "scorch_floor"
+accent = "scorch_accent"
+monsters = [
+    { id = "hound", weight = 55, min_floor = 3 },
+    { id = "cultist", weight = 30, min_floor = 3 },
+    { id = "ghoul", weight = 25, min_floor = 4 },
+]
+vaults = []
+
+[[biome]]
+id = "forges"
+name = "Kuźnie"
+wall = "forge_wall"
+floor = "forge_floor"
+accent = "forge_accent"
+monsters = [
+    { id = "golem", weight = 55, min_floor = 5 },
+    { id = "skeleton", weight = 35, min_floor = 5 },
+    { id = "hound", weight = 25, min_floor = 6 },
+]
+vaults = []

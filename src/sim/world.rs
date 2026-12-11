@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::content;
 use crate::sim::action::Action;
 use crate::sim::ai::{self, AiContext, Decision};
+use crate::sim::biome::BiomeId;
 use crate::sim::combat;
 use crate::sim::entity::Monster;
 use crate::sim::event::Event;
@@ -199,7 +200,13 @@ impl World {
             equipment: Equipment::default(),
             statuses: Vec::new(),
         };
-        let ground = spawn::spawn_items(seed, 1, &generated.map, generated.player_start);
+        let ground = spawn::spawn_items(
+            seed,
+            1,
+            BiomeId::for_floor(1),
+            &generated.map,
+            generated.player_start,
+        );
         let blocked: Vec<Point> = ground.iter().map(|item| item.pos).collect();
         let monsters = spawn_monsters(seed, 1, &generated.map, generated.player_start, &blocked);
         let visibility_scratch =
@@ -691,10 +698,22 @@ impl World {
         matches!(self.state, GameState::Dead { .. })
     }
 
+    /// Returns the biome that owns the current floor.
+    pub fn biome(&self) -> BiomeId {
+        BiomeId::for_floor(self.floor)
+    }
+
     /// Replaces the current floor with `floor`, its items, and its monsters.
     fn load_floor(&mut self, floor: u32) {
         let generated = procgen::generate(self.seed, floor);
-        let ground = spawn::spawn_items(self.seed, floor, &generated.map, generated.player_start);
+        let biome = BiomeId::for_floor(floor);
+        let ground = spawn::spawn_items(
+            self.seed,
+            floor,
+            biome,
+            &generated.map,
+            generated.player_start,
+        );
         let blocked: Vec<Point> = ground.iter().map(|item| item.pos).collect();
 
         self.floor = floor;
@@ -865,31 +884,54 @@ fn spawn_monsters(
     while monsters.len() < count && !pool.is_empty() {
         let index = rng.range(0, pool.len() as i32) as usize;
         let pos = pool.swap_remove(index);
-        monsters.push(Monster::new(pick_template(&mut rng, floor), pos));
+        monsters.push(Monster::new(
+            pick_template(&mut rng, floor, BiomeId::for_floor(floor)),
+            pos,
+        ));
     }
 
     monsters
 }
 
-/// Picks a random monster template for `floor`.
+/// Picks a random monster template from the current biome's weighted pool.
 ///
-/// Floor one is restricted to rats and skeletons; deeper floors use the whole
-/// catalogue with equal weights.
-fn pick_template(rng: &mut GameRng, floor: u32) -> &'static content::MonsterTemplate {
-    let db = content::monsters();
-    let pool: Vec<&'static content::MonsterTemplate> = db
+/// Only entries whose `min_floor` is at most `floor` are eligible, so floor one
+/// in the crypts can only roll rats and skeletons. Validation guarantees that
+/// every pool entry references a real template and has a positive weight; the
+/// fallback covers a pool that is somehow empty.
+fn pick_template(
+    rng: &mut GameRng,
+    floor: u32,
+    biome: BiomeId,
+) -> &'static content::MonsterTemplate {
+    let pool: Vec<(&'static content::MonsterTemplate, u32)> = content::biome(biome)
         .monsters
         .iter()
-        .filter(|monster| floor > 1 || matches!(monster.id.as_str(), "rat" | "skeleton"))
+        .filter(|spawn| spawn.min_floor <= floor)
+        .filter_map(|spawn| content::monster(&spawn.id).map(|template| (template, spawn.weight)))
         .collect();
 
     if pool.is_empty() {
-        // Content validation guarantees a non-empty catalogue.
-        &db.monsters[0]
-    } else {
-        let index = rng.range(0, pool.len() as i32) as usize;
-        pool[index]
+        return &content::monsters().monsters[0];
     }
+
+    let total: u32 = pool.iter().map(|(_, weight)| *weight).sum();
+
+    if total == 0 {
+        return pool[0].0;
+    }
+
+    let mut roll = rng.range(0, total as i32) as u32;
+
+    for (template, weight) in &pool {
+        if roll < *weight {
+            return template;
+        }
+
+        roll -= *weight;
+    }
+
+    pool[pool.len() - 1].0
 }
 
 /// Assigns each potion and scroll template its run-wide disguise.
@@ -1089,6 +1131,15 @@ mod tests {
                 template.id,
                 template.min_floor
             );
+            assert!(
+                template.biomes.is_empty()
+                    || template.biomes.iter().any(|id| id == world.biome().id()),
+                "seed {} floor {}: item `{}` does not belong to biome `{}`",
+                world.seed,
+                world.floor,
+                template.id,
+                world.biome().id()
+            );
         }
     }
 
@@ -1137,6 +1188,16 @@ mod tests {
             );
             assert_eq!(monster.hp, monster.template.hp);
             assert_eq!(monster.state, AiState::Asleep);
+            assert!(
+                content::biome(world.biome()).monsters.iter().any(|spawn| {
+                    spawn.id == monster.template.id && spawn.min_floor <= world.floor
+                }),
+                "seed {} floor {}: monster `{}` is outside the `{}` pool",
+                world.seed,
+                world.floor,
+                monster.template.id,
+                world.biome().id()
+            );
         }
     }
 
@@ -1377,20 +1438,89 @@ mod tests {
     }
 
     #[test]
-    fn deeper_floors_use_the_whole_catalogue() {
-        let mut world = World::new(5);
+    fn floor_two_crypts_add_deeper_species() {
+        let mut saw_deeper = false;
 
-        world.load_floor(2);
+        for seed in 0..50 {
+            let mut world = World::new(seed);
+            world.load_floor(2);
+            assert_valid_spawn(&world);
 
-        // With seven spawns on floor two, at least one non-floor-one species
-        // appears for every seed used in this test.
-        assert!(
-            world
+            if world
                 .monsters
                 .iter()
-                .any(|monster| !matches!(monster.template.id.as_str(), "rat" | "skeleton"))
+                .any(|monster| matches!(monster.template.id.as_str(), "ghoul" | "cultist"))
+            {
+                saw_deeper = true;
+            }
+        }
+
+        assert!(
+            saw_deeper,
+            "crypts never used a deeper species across 50 seeds"
         );
-        assert_valid_spawn(&world);
+    }
+
+    #[test]
+    fn biome_pools_follow_the_floor() {
+        assert_eq!(World::new(1).biome(), BiomeId::Crypts);
+
+        for seed in 0..50 {
+            let mut world = World::new(seed);
+            world.load_floor(3);
+
+            assert_eq!(world.biome(), BiomeId::Scorched);
+            assert_valid_spawn(&world);
+
+            for monster in &world.monsters {
+                assert!(
+                    matches!(monster.template.id.as_str(), "hound" | "cultist" | "ghoul"),
+                    "seed {seed}: scorched floor spawned `{}`",
+                    monster.template.id
+                );
+            }
+        }
+
+        let mut saw_golem = false;
+
+        for seed in 0..50 {
+            let mut world = World::new(seed);
+            world.load_floor(5);
+
+            assert_eq!(world.biome(), BiomeId::Forges);
+            assert_valid_spawn(&world);
+
+            for monster in &world.monsters {
+                assert!(
+                    matches!(monster.template.id.as_str(), "golem" | "skeleton" | "hound"),
+                    "seed {seed}: forge floor spawned `{}`",
+                    monster.template.id
+                );
+                saw_golem |= monster.template.id == "golem";
+            }
+        }
+
+        assert!(saw_golem, "forge floors never spawned a golem");
+    }
+
+    #[test]
+    fn spawn_pools_are_deterministic_per_biome_and_floor() {
+        for floor in [1, 2, 3, 4, 5, 6, 7] {
+            let mut first = World::new(2024);
+            let mut second = World::new(2024);
+
+            first.load_floor(floor);
+            second.load_floor(floor);
+
+            assert_eq!(first.biome(), second.biome());
+            assert_eq!(first.monsters.len(), second.monsters.len());
+
+            for (a, b) in first.monsters.iter().zip(&second.monsters) {
+                assert_eq!(a.pos, b.pos);
+                assert_eq!(a.template.id, b.template.id);
+                assert_eq!(a.hp, b.hp);
+            }
+        }
     }
 
     #[test]
@@ -1415,13 +1545,13 @@ mod tests {
     }
 
     #[test]
-    fn thousand_seeds_spawn_valid_monsters_on_three_floors() {
+    fn thousand_seeds_spawn_valid_monsters_on_six_floors() {
         for seed in 0..1000 {
             let mut world = World::new(seed);
 
             assert_valid_spawn(&world);
 
-            for floor in 2..=3 {
+            for floor in 2..=6 {
                 world.load_floor(floor);
                 assert_valid_spawn(&world);
             }
@@ -1429,13 +1559,13 @@ mod tests {
     }
 
     #[test]
-    fn thousand_seeds_spawn_valid_items_on_three_floors() {
+    fn thousand_seeds_spawn_valid_items_on_six_floors() {
         for seed in 0..1000 {
             let mut world = World::new(seed);
 
             assert_valid_ground(&world);
 
-            for floor in 2..=3 {
+            for floor in 2..=6 {
                 world.load_floor(floor);
                 assert_valid_ground(&world);
             }
@@ -1470,7 +1600,7 @@ mod tests {
             let mut first = first;
             let mut second = second;
 
-            for floor in 2..=3 {
+            for floor in 2..=6 {
                 first.load_floor(floor);
                 second.load_floor(floor);
 
