@@ -4,10 +4,11 @@ Terminalowy roguelike w Rust (`ratatui` + `crossterm`), mroczne fantasy / loch.
 
 ## Status
 
-Ukończone etapy M0–M5: szkielet projektu, layout Preset A, mapa z FOV i kamerą,
-walka z AI, przedmioty i ekwipunek oraz umiejętności, perki i statusy. Następny
-etap to M6 — meta-progresja i raport próby.
-Stan: 207 testów, CI zielone (`fmt`, `clippy -D warnings`, `build`, `test`).
+Ukończone etapy M0–M6: szkielet projektu, layout Preset A, mapa z FOV i kamerą,
+walka z AI, przedmioty i ekwipunek, umiejętności, perki i statusy oraz
+meta-progresja (insighty, rekordy, drzewko ulepszeń, raport śmierci). Następny
+etap to M7 — zawartość i balans.
+Stan: 242 testy, CI zielone (`fmt`, `clippy -D warnings`, `build`, `test`).
 
 ## Szybki start
 
@@ -27,17 +28,18 @@ cargo run -- --save-dir PATH  # nadpisuje katalog zapisu
 | `.` lub `5` | czekanie |
 | `g` | podniesienie przedmiotu |
 | `i` | ekwipunek (overlay) |
+| `m` | ulepszenia meta (overlay) |
 | `b` / `p` / `a` / `r` | w overlayu: zdejmij broń/pancerz/akcesorium/pierścień |
 | `>` | schody |
 | `Tab`, `1` / `2` / `3` | zakładki sidebara |
 | `F1` | overlay debug |
 | `q` / `Esc` | wyjście |
 
-Pełna tabela, w tym obsługa overlaya ekwipunku i restart po śmierci: `HANDOFF.md`, sekcja 5.
+Pełna tabela, w tym obsługa overlaya ekwipunku, overlaya ulepszeń meta i restart po śmierci: `HANDOFF.md`, sekcja 5.
 
 ## Dokumentacja
 
-- `HANDOFF.md` — aktualny stan projektu, architektura, plan M6 i zasady pracy.
+- `HANDOFF.md` — aktualny stan projektu, architektura, plan M7 i zasady pracy.
 - `roadmap.md` — etapy M0–M8, kryteria akceptacji i Changelog.
 - `AGENTS.md` — zasady dla agentów i konwencje repozytorium.
 

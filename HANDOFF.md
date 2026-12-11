@@ -8,21 +8,21 @@
 `ykwhoisnthuman` to terminalowy roguelike (mroczne fantasy / loch) w Rust edition 2024,
 renderowany przez `ratatui` + `crossterm`, z danymi gry w TOML. Symulacja (`src/sim/`)
 jest deterministyczna (seed + `ChaCha8Rng`), niezależna od UI i testowalna headless.
-Ukończone są etapy M0–M5: szkielet, layout Preset A, mapa/FOV/kamera, walka/AI,
-przedmioty/ekwipunek z zapisem JSON i trwałym profilem oraz skille, perki i
-statusy. Następny etap to **M6 — meta-progresja i raport próby**; od tego miejsca
-zaczynaj pracę.
+Ukończone są etapy M0–M6: szkielet, layout Preset A, mapa/FOV/kamera, walka/AI,
+przedmioty/ekwipunek z zapisem JSON i trwałym profilem, skille, perki i statusy
+oraz meta-progresja z raportem próby. Następny etap to **M7 — zawartość i
+balans**; od tego miejsca zaczynaj pracę.
 
 ## 2. Stan na dziś
 
 | Pole | Wartość |
 |---|---|
-| Data | 2026-12-10 |
+| Data | 2026-12-11 |
 | Branch | `laptop` |
-| Ostatni commit | `774b074` |
-| Etapy ukończone | M0, M1, M2, M3, M4, M5 |
-| Następny etap | M6 — Meta-progresja i raport próby |
-| Testy | **207 passed**, 0 failed |
+| Ostatni commit | `a0e0ff2` |
+| Etapy ukończone | M0, M1, M2, M3, M4, M5, M6 |
+| Następny etap | M7 — Zawartość i balans |
+| Testy | **242 passed**, 0 failed |
 | CI | zielone: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build`, `cargo test` |
 | Toolchain | Rust **1.88.0** (`rust-toolchain.toml`, komponenty `rustfmt`, `clippy`) |
 
@@ -31,7 +31,7 @@ zaczynaj pracę.
 1. Przeczytaj `AGENTS.md`, potem ten plik, potem `roadmap.md` (w tej kolejności).
 2. Uruchom bramkę i upewnij się, że baza jest zielona:
    `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`.
-3. Otwórz sekcję 10 (plan M6) i zacznij od panelu „Od ostatniej próby”.
+3. Otwórz sekcję 10 (plan M7) i zacznij od zawartości/biomów.
 
 ## 4. Uruchamianie
 
@@ -52,10 +52,10 @@ Katalog zapisu (`SaveManager::default_dir` → `resolve_dir`):
 4. `$HOME/.local/share` → `$HOME/.local/share/ykwhoisnthuman`,
 5. ostateczny fallback: bieżący katalog `.` (bez podkatalogu).
 
-W tym katalogu leżą `save.json` (żywa próba, JSON v2) i `profile.json` (trwały profil).
+W tym katalogu leżą `save.json` (żywa próba, JSON v2) i `profile.json` (trwały profil v2).
 Uszkodzony `save.json` trafia do `save.corrupt-{timestamp}.json`; uszkodzony profil jest ignorowany.
 Zapisy v1 (bez umiejętności/statusów) migrują przy wczytaniu do v2 z domyślnymi
-wartościami.
+wartościami; profil v1 migruje do v2 z domyślnymi rekordami, insightami i ulepszeniami.
 
 ## 5. Sterowanie (stan faktyczny w `src/app.rs`)
 
@@ -67,6 +67,7 @@ wartościami.
 | `g` | podniesienie przedmiotu spod gracza |
 | `>` | zejście po schodach (tylko na kaflu `StairsDown`) |
 | `i` | otwarcie/zamknięcie overlaya ekwipunku |
+| `m` | otwarcie/zamknięcie overlaya ulepszeń meta |
 | `Tab` | następna zakładka sidebara |
 | `1` / `2` / `3` | bezpośredni wybór zakładki (Skille / Postęp / Statusy) |
 | `F1` | przełącznik overlaya debug |
@@ -77,23 +78,30 @@ używa mikstury/zwoju albo zakłada sprzęt, `d` wyrzuca, `b`/`p`/`a`/`r` zdejmu
 broń/pancerz/akcesorium/pierścień, `Esc`/`i` zamyka, `q` nadal wychodzi. Ruch,
 czekanie i schody są wtedy zablokowane.
 
-Po śmierci działają wyłącznie `r` (nowa próba na `seed + 1`, czysty log, zachowany `--debug`) oraz `q`/`Esc`. Uwaga: `?` (ekran pomocy) jest **planowany w M8** — obecnie nieobsługiwany.
+Overlay ulepszeń (`m`): `j`/`k` lub strzałki wybierają, `e`/`Enter` kupuje
+(profil zapisywany natychmiast, bonus działa od następnej próby), `Esc`/`m`
+zamyka, `q` nadal wychodzi. Pokazuje saldo insightów, poziom/max, koszt oraz
+blokady (`zablokowane: wymaga …`, `za mało insightów`, `max`).
+
+Po śmierci działają `r` (nowa próba na `seed + 1`, czysty log, zachowany `--debug`), `m` (overlay ulepszeń) oraz `q`/`Esc`. Uwaga: `?` (ekran pomocy) jest **planowany w M8** — obecnie nieobsługiwany.
 
 ## 6. Struktura katalogów
 
 ```
 src/main.rs          // clap, panic-safe terminal, start App
-src/app.rs           // stan aplikacji, mapowanie klawiszy, autosave, restart
-src/save.rs          // JSON save/load, DTO, walidacja, atomowość (ŹRÓDŁO PRAWDY zapisu)
+src/app.rs           // stan aplikacji, mapowanie klawiszy, autosave, restart, raport śmierci
+src/save.rs          // JSON save/load, DTO, walidacja, migracje, atomowość (ŹRÓDŁO PRAWDY zapisu)
 src/test_util.rs     // TempDir dla testów (tylko #[cfg(test)])
-src/meta/mod.rs      // re-eksport profilu
-src/meta/profile.rs  // profile.json: known_items, atomowy zapis (ŹRÓDŁO PRAWDY profilu)
+src/meta/mod.rs      // re-eksport profilu, RunRecord, DeathReport, BuyError
+src/meta/profile.rs  // profile.json v2: known_items, rekordy, insighty, upgrades (ŹRÓDŁO PRAWDY profilu)
 src/content/mod.rs   // ładowanie i walidacja TOML przez include_str! + LazyLock
 src/content/monsters.toml // 4 gatunki: szczur, szkielet, ghul, kultysta (+ on_hit)
 src/content/items.toml    // 11 itemów + pule wyglądów mikstur/zwojów
 src/content/skills.toml   // 5 umiejętności + po jednym perku
+src/content/upgrades.toml // 3 ulepszenia meta: witalność, potęga, ochrona
 src/sim/mod.rs       // deklaracje modułów
-src/sim/world.rs     // World, Player, GameState/Cause, World::step, spawn, disguise (ŹRÓDŁO PRAWDY mutacji)
+src/sim/world.rs     // World, Player, GameState/Cause, World::step/ new_with, spawn, disguise (ŹRÓDŁO PRAWDY mutacji)
+src/sim/progression.rs // Bonuses (max_hp/attack/defense) z profilu
 src/sim/action.rs    // Action: Move/Wait/Descend/Pickup/Use/Equip/Drop/Unequip
 src/sim/event.rs     // Event: dane bez tekstu UI
 src/sim/skills.rs    // SkillId, Skills, progi XP, perki (ŹRÓDŁO PRAWDY postępu)
@@ -110,18 +118,20 @@ src/sim/item.rs      // GroundItem, InvItem, Equipment, Slot
 src/ui/mod.rs        // render(), panel(), fit_text(), overlay debug
 src/ui/layout.rs     // Preset A: clampy sidebara/HUD (ŹRÓDŁO PRAWDY proporcji)
 src/ui/map_view.rs   // kamera, glify, mgła wojny
-src/ui/sidebar.rs    // zakładki: umiejętności/perki i statusy z symulacji
+src/ui/sidebar.rs    // zakładki: umiejętności/perki, delty „od ostatniej próby”, statusy
 src/ui/hud.rs        // HP/MP/XP, ekwipunek, 3 linie logu
 src/ui/log.rs        // jedyne miejsce tłumaczenia Event → polski tekst (ŹRÓDŁO PRAWDY tekstów)
 src/ui/inventory.rs  // overlay ekwipunku
-src/ui/death_screen.rs // ekran śmierci
+src/ui/meta.rs       // overlay ulepszeń meta (rysowany nad UI i ekranem śmierci)
+src/ui/death_screen.rs // ekran śmierci z raportem meta
 src/ui/theme.rs      // paleta i style
 src/ui/terminal.rs   // panic hook + RAII guard raw mode
 ```
 
 „Jedno źródło prawdy”: proporcje → `ui/layout.rs::compute`; FOV → `sim/map.rs`;
 mutacja stanu → `sim/world.rs::step`; zapis → `save.rs`; teksty/kolory → `ui/log.rs`
-i `ui/theme.rs`; profil → `meta/profile.rs`.
+i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta →
+`sim/progression.rs`.
 
 ## 7. Architektura (skrót)
 
@@ -143,25 +153,35 @@ i `ui/theme.rs`; profil → `meta/profile.rs`.
 - **FOV i kamera:** `map::visible_tiles` / `visible_tiles_into` to czyste funkcje
   używane przez `compute_fov` i percepcję potworów (promień 8, 8 oktantów); kamera
   w `ui/map_view.rs` centruje na graczu i clampuje do krawędzi mapy.
-- **Content:** `monsters.toml`, `items.toml` i `skills.toml` wkompilowane przez
-  `include_str!`; walidacja `LazyLock` panikuje na duplikaty, złe glify,
-  brak/nielegalny efekt, ujemne statystyki, zerową wagę oraz złe `on_hit`
-  (status spoza `poison`/`bleed`, chance > 100, turns < 1). Katalog: 4 potwory,
-  11 itemów, 5 umiejętności z perkami.
+- **Content:** `monsters.toml`, `items.toml`, `skills.toml` i `upgrades.toml`
+  wkompilowane przez `include_str!`; walidacja `LazyLock` panikuje na duplikaty,
+  złe glify, brak/nielegalny efekt, ujemne statystyki, zerową wagę, złe `on_hit`
+  (status spoza `poison`/`bleed`, chance > 100, turns < 1) oraz złe ulepszenia
+  (zerowy bonus, `cost`/`max_level` < 1, nieistniejący prerekwizyt). Katalog:
+  4 potwory, 11 itemów, 5 umiejętności z perkami, 3 ulepszenia meta.
 - **Umiejętności i statusy:** XP/poziomy w `sim/skills.rs` (kumulatywne, 40/poziom),
   statusy w `sim/status.rs`; `Player::attack_total()` dolicza bonus Siły.
   Perki są informacyjne i wyświetlane w sidebarze po osiągnięciu poziomu.
 - **Save JSON v2:** DTO trzymają owned stringi (`&'static str` w symulacji);
   `visible` nie jest zapisywane (FOV liczone od nowa), zapis atomowy
   (tmp → rename). Zapis tylko żywej próby; śmierć kasuje `save.json`, zostawia
-  `profile.json`. Migracja v1→v2 uzupełnia brakujące umiejętności/statusy.
+  `profile.json`. Jawna migracja `save::migrate` (`1 => 2`, `2 => {}`, reszta
+  `Err`) uzupełnia brakujące umiejętności/statusy i odrzuca v3.
+- **Meta-progresja:** `profile.json` v2 trzyma `runs`, `best_depth`,
+  `best_kills`, `total_kills`, `insights`, `upgrades` i `last_run`
+  (`depth`/`kills`/`turns`/`insights_earned`/`seed`/stabilny `cause`).
+  `insights_earned = (depth + kills/2).max(1)`, koszt poziomu `L` to
+  `cost * (L+1)`. `Profile::bonuses()` sumuje zakupione ulepszenia do
+  `sim::progression::Bonuses`, a `World::new_with` dodaje je do startowych
+  statystyk. Śmierć raz na próbę nagrywa `record_run` (flaga `run_recorded`);
+  `death_report` zasila ekran śmierci, a `last_run` panel „Od ostatniej próby”.
 - **Identyfikacja:** `World::display_name(id)` zwraca prawdziwą nazwę dla `identified`
   i całej broni/pancerza, a dla niezidentyfikowanych mikstur/zwojów deterministyczny
-  `disguises`; `World::new_known` przenosi `known_items` z profilu.
+  `disguises`; `World::new_with` przenosi `known_items` (i bonusy) z profilu.
 - **Layout Preset A:** sidebar `clamp(W/5, 22, 30)`, HUD `clamp(H/6, 5, 8)`, mapa
   reszta, minimum 100×30; HUD 44/28/28 (bohater/ekwipunek/log), HP z `max_hp_total()`.
 
-## 8. Co dokładnie działa (M0–M4)
+## 8. Co dokładnie działa (M0–M6)
 
 - [x] TUI: panic-safe terminal, layout Preset A (resize, min. 100×30), sidebar z 3 zakładkami, overlay debug `F1`.
 - [x] Loch: determinizm z seeda, procgen BSP/CA, walidacja (1000 seedów × piętra 1–3), FOV, mgła wojny, kamera.
@@ -177,30 +197,38 @@ i `ui/theme.rs`; profil → `meta/profile.rs`.
 - [x] Ekwipunek M5: `Action::Unequip` (darmowa) i klawisze `b`/`p`/`a`/`r` w overlayu.
 - [x] Save M5: JSON v2 z umiejętnościami i statusami, migracja v1→v2, brak podwójnego tika po load.
 - [x] UI M5: panel umiejętności z paskami i perkami, panel statusów, HUD XP z `overall_progress`.
+- [x] Profil M6: `PROFILE_VERSION = 2` z rekordami, insightami, ulepszeniami i `last_run`; migracja v1→v2 domyślnymi polami.
+- [x] Drzewko M6: `upgrades.toml` (witalność → potęga/ochrona), koszt `cost*(L+1)`, `BuyError`, bonusy w `World::new_with`.
+- [x] Raport M6: śmierć nagrywana raz, `DeathReport` na ekranie śmierci (insighty, rekordy, numer próby), stabilny `cause`.
+- [x] Panel M6: zakładka „Od ostatniej próby” z deltami `▲`/`▼` i „Pierwsza próba”.
+- [x] Overlay M6: `m` w grze i po śmierci, zakup `e`, trwały zapis profilu, blokady; render 100×30/120×40.
+- [x] Save M6: jawna `save::migrate`, testy v1/v2/v3.
 
 ## 9. Znane długi i pułapki
 
 - **Perki są informacyjne** — odblokowują się na poziomie 3 i są tylko wyświetlane; nie dają bonusów do statystyk (świadome, M5).
 - **MP to placeholder `(0,0)`** — brak systemu many; pasek MP czeka na przyszły etap.
-- **Zakładka „Postęp od ostatniej próby” to placeholder M6** — nie czyta jeszcze profilu.
+- **Ulepszenia działają od następnej próby** — zakup nie zmienia bieżącego `World`; bonusy wchodzą przez `World::new_with` przy `open`/`restart`.
 - **Wczesne piętra są zbyt łatwe** — balans contentu/spawnu w M7.
 - **AI czasem stoi w korytarzu** — wg przeglądów ok. 1,5% tur (`Flee`/A* bez kroku); obserwować przy M7.
 - **`actions/checkout@v4`** w CI — do podbicia na `@v5`.
 - **`noise` i `pathfinding`** — `pathfinding` używany w `ai.rs`, `noise` zarezerwowany (M7); nie usuwać bez decyzji.
-- **`World::new` i `App::new` są `#[cfg(test)]`** — produkcyjnie `World::new_known` / `App::open`.
+- **`World::new`, `World::new_known` i `App::new` są `#[cfg(test)]`** — produkcyjnie `World::new_with` / `App::open`.
 - **`?` ekran pomocy** — planowany w M8; obecnie nieobsługiwany w `app.rs`.
 - **`content::skill(SkillId)`** — jedyny wyjątek od „content nie zna sim”; `content` importuje czysty `SkillId`. Nie dokładać tam logiki.
-- **Migracje zapisu** — v1→v2 obsłużone; kolejne wersje w M6 zgodnie z roadmapą.
+- **Migracje zapisu i profilu** — save v1→v2 i profil v1→v2 obsłużone; przyszłe wersje dodawać w `migrate`/`load` z testem.
 
-## 10. Następny etap M6 — plan wykonania
+## 10. Następny etap M7 — plan wykonania
 
-Cel z `roadmap.md`: meta-progresja i raport próby. Punkt startowy:
+Cel z `roadmap.md`: zawartość i balans. Punkt startowy:
 
-1. **Panel „Od ostatniej próby”** — podłączyć zakładkę `SidebarTab::Progress` do trwałego profilu (`meta/profile.rs`), pokazać delty (`▲`/`▼`) i zastąpić placeholder `PROGRESS` w `ui/sidebar.rs`.
-2. **Raport śmierci** — rozszerzyć `ui/death_screen.rs` o głębokość, zabójcę/przyczynę (`Cause`), rekordy i odblokowania.
-3. **Insight jako waluta meta** — nowe pole profilu, drzewko trwałych ulepszeń, migracja `PROFILE_VERSION`.
-4. **Migracje formatu zapisu** — sformalizować wersjonowanie; M5 wprowadził v2 i migrację v1→v2.
-5. **Testy** — delty po śmierci/restarcie, zachowanie postępów, migracje profilu.
+1. **Biomy** — 3 zestawy kafli/palety/tabel spawnu (Zalane Krypty, Zgliszcza, Kuźnie) wybierane po piętrze.
+2. **Bossy i minibossy** — własne szablony, gwarantowany spawn na piętrze progowym, nagroda.
+3. **Bestiariusz** — trwała wiedza o słabościach potworów, czytana z profilu.
+4. **Mutacje/klątwy** — tradeoffy nakładane przy zejściu; wpływ na statystyki i AI.
+5. **Zegar zagłady** — presja czasowa na piętrze.
+6. **Vaulty** — prefabrykaty mapy + loot, przeniesione z M2.
+7. **Balans i sweep** — 1000 seedów: win rate, długość prób, krzywa trudności.
 
 ## 11. Zasady pracy agenta (bramki)
 
@@ -223,12 +251,19 @@ cargo test
 
 | Sprawdzenie | Komenda | Oczekiwany wynik |
 |---|---|---|
-| Wszystkie testy | `cargo test` | **207 passed**, 0 failed |
+| Wszystkie testy | `cargo test` | **242 passed**, 0 failed |
 | Sweep 1000 seedów (mapy) | `cargo test thousand_seeds_are_connected_and_have_one_stairs` | ok |
 | Sweep 1000 seedów (potwory) | `cargo test thousand_seeds_spawn_valid_monsters_on_three_floors` | ok |
 | Sweep 1000 seedów (itemy) | `cargo test thousand_seeds_spawn_valid_items_on_three_floors` | ok |
 | Roundtrip zapisu v2 | `cargo test save::tests::roundtrip_preserves_the_run_state` | ok |
-| Migracja v1→v2 | `cargo test save::tests::version_one_save_migrates_with_default_skills_and_statuses` | ok |
+| Migracja v1→v2 i odrzucenie v3 | `cargo test save::tests::version_` | ok |
+| Profil v2 i migracja | `cargo test meta::profile::tests::profile_v2` oraz `version_one_profile` | ok |
+| Insighty i rekordy | `cargo test meta::profile::tests::record_run` | ok |
+| Zakup i bonusy | `cargo test meta::profile::tests::buy` oraz `bonuses_sum` | ok |
+| Bonusy startowe | `cargo test sim::world::tests::meta_bonuses` | ok |
+| Raport raz na śmierć | `cargo test app::tests::death_records_the_run_exactly_once` | ok |
+| Overlay ulepszeń | `cargo test ui::meta::tests` | ok |
+| Panel postępu | `cargo test ui::sidebar::tests::progress_tab` | ok |
 | Brak podwójnego tika | `cargo test save::tests::statuses_do_not_tick_twice_after_load` | ok |
 | Ciągłość RNG po load | `cargo test save::tests::rng_stream_continues_after_load` | ok |
 | Atomowość i compact save | `cargo test save::tests::save_is_atomic_and_overwrites` oraz `compact_save_has_no_pretty_whitespace` | ok |
@@ -236,4 +271,4 @@ cargo test
 | PTY smoke | ręcznie: `cargo run -- --seed 1 --new --save-dir /tmp/ykw-smoke`, zagraj turę, wyjdź `q` | terminal wraca do normalnego trybu, brak paniki |
 
 Uwaga: `cargo run` jest interaktywne (TUI) — agent nie uruchamia go w testach.
-Liczbę 207 weryfikuje sama komenda `cargo test`.
+Liczbę 242 weryfikuje sama komenda `cargo test`.

@@ -27,9 +27,9 @@ Zmiana kodu bez aktualizacji obu plików = nieukończone zadanie.
 - **Stack:** Rust (edition 2024) + `ratatui` + `crossterm`, dane w TOML (`toml` crate).
 - **Zasada nadrzędna:** logika w `src/sim/` nie może zależeć od UI. Symulacja jest
   deterministyczna (seed) i testowalna headless.
-- **Dane gry** (potwory, itemy, skille, vaulty) trzymamy w `src/content/` (TOML),
-  nie hardkodujemy ich w logice. `content` może być czytane przez `sim` i `ui`,
-  ale sam nie zna ani symulacji, ani terminala.
+- **Dane gry** (potwory, itemy, skille, ulepszenia meta, vaulty) trzymamy w
+  `src/content/` (TOML), nie hardkodujemy ich w logice. `content` może być
+  czytane przez `sim` i `ui`, ale sam nie zna ani symulacji, ani terminala.
 
 ## Layout UI (Preset A — obowiązujący)
 
@@ -44,21 +44,30 @@ Sidebar: zakładki **Skille** / **Postęp od ostatniej próby** / **Statusy**.
 Zakładka Skille czyta z symulacji nazwy (z `content/skills.toml`), poziomy i paski
 postępu (`Skills::progress_percent`) oraz pokazuje odblokowane perki (nazwa +
 opis, przycinane). Statusy pochodzą z `world.player.statuses` (nazwa + liczba
-tur). Zakładka Postęp pozostaje placeholderem M6. HUD: paski HP/MP/XP (blok
-`Bohater`), ekwipunek, 3 linie logu; HP pochodzi z `world.player` i używa
+tur). Zakładka Postęp porównuje bieżącą próbę z `profile.last_run`: piętro,
+zabójstwa i tury z deltami `▲`/`▼` (bez zmian = brak strzałki), insighty z
+formuły oraz rekord piętra; brak historii daje „Pierwsza próba”. HUD: paski
+HP/MP/XP (blok `Bohater`), ekwipunek, 3 linie logu; HP pochodzi z `world.player` i używa
 `max_hp_total()` (bonusy z amuletu), XP z `Skills::overall_progress()`, a MP jest
 placeholderem `(0,0)` do czasu systemu many. Blok `Ekwipunek` ma maksymalnie 4
 linie: `Atak A  Obrona D`, `B: broń  P: pancerz`, `A: akcesorium  R: pierścień`
 oraz `Zabójstwa: N` tylko gdy panel ma ≥ 4 wiersze wewnątrz. Sloty są
 przycinane po znakach UTF-8 z `…`, więc nic nie wychodzi poza panel
 (przy 100×30 nie ma linii `Zabójstwa`). Po śmierci cały ekran zastępuje
-`ui/death_screen.rs`, który pokazuje przyczynę z `GameState::Dead { cause }`.
+`ui/death_screen.rs`, który pokazuje przyczynę z `GameState::Dead { cause }`,
+piętro, tury, zabójstwa, seed oraz raport meta z `app.death_report` (zdobyte
+insighty, rekordy piętra/zabójstw z „(nowy rekord!)”, numer próby). Klawisz `m`
+otwiera overlay ulepszeń także po śmierci — jest rysowany nad ekranem śmierci.
 
 ## Architektura symulacji (sim)
 
 - `src/sim/` nie importuje `ratatui` ani `crossterm`. Każda zmiana stanu jest
   deterministyczna i testowalna headless.
 - `Point` (`sim/point.rs`) — współrzędne kratowe (`i32`), `Display` w formacie `x,y`.
+- `Bonuses` (`sim/progression.rs`) — czysta struktura `max_hp`/`attack`/`defense`
+  sumująca trwałe ulepszenia profilu. `World::new_with(seed, known, bonuses)`
+  dodaje je do startowych statystyk (maks. HP, HP, atak, obrona) bez wpływu na
+  RNG; `World::new_known` istnieje tylko w testach i deleguje z `Bonuses::default()`.
 - `Map` (`sim/map.rs`) — kafle `Wall` / `Floor` / `StairsDown`, maski `visible`
   i `explored`; mapa ma **120×60** (`MAP_WIDTH`/`MAP_HEIGHT`), a FOV ma promień
   **8** (`FOV_RADIUS`) i używa rekurencyjnego shadowcastingu (8 oktantów).
@@ -99,7 +108,7 @@ przycinane po znakach UTF-8 z `…`, więc nic nie wychodzi poza panel
 - Identyfikacja: `World::display_name(id)` zwraca prawdziwą nazwę dla
   przedmiotów w `world.identified` i dla całej broni/pancerza, a dla
   niezidentyfikowanych mikstur/zwojów — deterministyczny `disguises` z seeda.
-  `identified` jest seedowane z profilu przez `World::new_known`.
+  `identified` jest seedowane z profilu przez `World::new_with`.
 - Potwory (`sim/entity.rs`) mają `&'static MonsterTemplate` z contentu, `hp`,
   `AiState` (`Asleep`/`Patrol`/`Chase`/`Flee`/`Investigate`) i ostatni znany cel.
 - Walka (`sim/combat.rs`): `dmg = (attack - defense/2).max(1) + rng.range(-2, 3)`,
@@ -148,11 +157,11 @@ przycinane po znakach UTF-8 z `…`, więc nic nie wychodzi poza panel
 
 ```
 src/main.rs        // clap + pętla gry
-src/app.rs         // stan aplikacji, klawisze, autosave, restart
-src/sim/           // mapa, FOV, walka, AI, itemy, skille, statusy, procgen, rng
-src/ui/            // layout, map_view, sidebar, hud, log, theme, inventory
-src/content/       // dane w TOML (potwory, itemy, umiejętności/perki)
-src/meta/          // profile.rs — trwały profil gracza
+src/app.rs         // stan aplikacji, klawisze, autosave, restart, raport śmierci
+src/sim/           // mapa, FOV, walka, AI, itemy, skille, statusy, procgen, rng, progression
+src/ui/            // layout, map_view, sidebar, hud, log, theme, inventory, meta
+src/content/       // dane w TOML (potwory, itemy, umiejętności/perki, ulepszenia)
+src/meta/          // profile.rs — trwały profil gracza (v2)
 src/save.rs        // zapis/odczyt JSON, migracje
 ```
 
@@ -180,7 +189,7 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
   `cargo clippy --all-targets -- -D warnings`, `cargo build` i `cargo test`
   przy push/PR do `main`.
 
-## Zapis i profil (M4/M5)
+## Zapis i profil (M4–M6)
 
 - Katalog zapisu: `--save-dir` > `YKW_SAVE_DIR` > `XDG_DATA_HOME` >
   `$HOME/.local/share` > `.`. Jawne nadpisania (`--save-dir`, `YKW_SAVE_DIR`)
@@ -194,10 +203,12 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
   FOV jest liczone od nowa. `GameRng` serializuje stan `ChaCha8Rng`, więc
   losowość jest ciągła po wznowieniu. Umiejętności są w `BTreeMap<String,u32>`
   (`skills`), statusy w `PlayerSave.statuses` (`kind` + `remaining`).
-- Migracje: dokumenty v1 (bez `skills`/`statuses`) ładują się z domyślnymi
-  wartościami (wszystkie umiejętności na poziomie 1, brak statusów); wersje
-  spoza `1..=2` są odrzucane. Statusy nie tikują przy `load` — tikają dopiero
-  w `step`, więc wczytanie nie podwaja obrażeń.
+- Migracje: jawna funkcja `save::migrate(&mut SaveGame)` obsługuje
+  `match version { 1 => 2, 2 => {}, _ => Err }`; dokumenty v1 (bez
+  `skills`/`statuses`) ładują się z domyślnymi wartościami (wszystkie
+  umiejętności na poziomie 1, brak statusów), a wersje spoza `1..=2` są
+  odrzucane. Statusy nie tikują przy `load` — tikają dopiero w `step`, więc
+  wczytanie nie podwaja obrażeń.
 - Zapis jest atomowy (`save.json.tmp` → rename, `create_dir_all`). Uszkodzony
   JSON trafia do `save.corrupt-{timestamp}.json` (bez nadpisywania), a `load`
   zwraca `Err`; `App::open` loguje ostrzeżenie i startuje nową próbę.
@@ -205,18 +216,43 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
   zostawia `profile.json`. Autosave następuje po akcji zmieniającej turę,
   ekwipunek, equipment lub przedmioty na ziemi; błąd I/O jest logowany raz na
   sesję („Nie udało się zapisać gry.”).
-- `profile.json` (`PROFILE_VERSION = 1`, `known_items`) jest niezależny od
-  próby: identyfikacja (`ItemIdentified { id, .. }`) dopisuje id i zapisuje
-  profil atomowo. `World::new_known(seed, &known_items)` przenosi wiedzę do
-  nowej próby. Profil rozrośnie się w M6.
+- `profile.json` (`PROFILE_VERSION = 2`) jest niezależny od próby i trzyma:
+  `known_items`, `runs`, `best_depth`, `best_kills`, `total_kills`, `insights`,
+  `upgrades` (`BTreeMap<id, poziom>`), `last_run` (`depth`, `kills`, `turns`,
+  `insights_earned`, `seed`, stabilny `cause`) oraz `version`. Migracja v1→v2 to
+  wyłącznie domyślne wartości nowych pól + podbicie wersji. Identyfikacja
+  (`ItemIdentified { id, .. }`) dopisuje id i zapisuje profil atomowo;
+  `World::new_with(seed, &known_items, profile.bonuses())` przenosi wiedzę i
+  bonusy do nowej próby.
+- Insight to waluta meta: `insights_earned = (depth + kills / 2).max(1)`, a koszt
+  poziomu `L` (0-based) to `cost * (L + 1)`. Drzewko z `content/upgrades.toml`
+  (`vitality` → `might`/`warding`) jest walidowane przy starcie (unikalne id,
+  `max_level >= 1`, `cost >= 1`, niepuste teksty, co najmniej jeden niezerowy
+  bonus, istniejący prerekwizyt). `Profile::can_buy`/`buy` zwracają `BuyError`
+  (`Unknown`/`MaxLevel`/`Locked`/`NotEnoughInsights`) bez polskich tekstów — UI
+  tłumaczy je w overlayu `m`. Zakup zapisuje profil natychmiast i działa od
+  następnej próby.
+- Śmierć raz na próbę: `App::apply` po `GameState::Dead` kasuje `save.json` i —
+  jeśli `run_recorded` jeszcze nie ustawione — woła `profile.record_run` z
+  bieżącym piętrem, zabójstwami, turami i seedem, ustawia `death_report` i
+  zapisuje profil. `Cause::Monster` mapuje się na `"monster"`, a
+  `Cause::Status(kind)` na `"status:<kind.id()>"`. Flaga `run_recorded` resetuje
+  się przy `open`/`restart`, więc kolejne `apply` nie naliczają próby dwa razy.
 
 ## Konwencje
 
 - Klawisze: `hjkl`/strzałki + `yubn`, `.` czekaj, `g` podnieś, `i` ekwipunek,
-  `>` schody, `Tab` sidebar (następna zakładka), `1`/`2`/`3` bezpośredni wybór
-  zakładki, `F1` debug, `?` — ekran pomocy (planowane w M8), `q`/`Esc` wyjście. Po śmierci działają
-  wyłącznie `r` (nowa próba na `seed + 1`, czysty log, zachowany `--debug`)
-  i `q`/`Esc`; ruch jest zablokowany.
+  `m` ulepszenia meta, `>` schody, `Tab` sidebar (następna zakładka),
+  `1`/`2`/`3` bezpośredni wybór zakładki, `F1` debug, `?` — ekran pomocy
+  (planowane w M8), `q`/`Esc` wyjście. Po śmierci działają `r` (nowa próba na
+  `seed + 1`, czysty log, zachowany `--debug`), `m` (overlay ulepszeń) oraz
+  `q`/`Esc`; ruch jest zablokowany.
+- Overlay ulepszeń (`m`): nagłówek pokazuje saldo insightów i notę „działają od
+  następnej próby”; lista ma poziom/max, koszt następnego poziomu, opis oraz
+  stany `zablokowane: wymaga <nazwa> Lv<n>`, `za mało insightów`, `max`.
+  `j`/`k` lub strzałki wybierają, `e`/`Enter` kupuje (profil zapisywany od razu),
+  `Esc`/`m` zamyka, a `q` nadal wychodzi. Overlay nie zużywa tury i jest
+  rysowany nad normalnym UI oraz nad ekranem śmierci.
 - Overlay ekwipunku (`i`): nagłówek `Założone: B:… P:… A:… R:…` pokazuje
   założone przedmioty (przycinany do szerokości), a lista ma 20 slotów `a..t`.
   `j`/`k` lub strzałki wybierają wiersz (clamp do liczby przedmiotów),

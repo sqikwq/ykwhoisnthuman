@@ -7,7 +7,7 @@ Terminalowy roguelike (Rust + ratatui + crossterm, setting: mroczne fantasy / lo
 > Nie usuwaj ukończonych pozycji — roadmapa jest też historią projektu.
 > Zaktualizuj też pole **Aktualny etap**.
 
-**Aktualny etap:** M6 — Meta-progresja i raport próby
+**Aktualny etap:** M7 — Zawartość i balans
 
 ---
 
@@ -72,12 +72,12 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 
 **Kryterium akceptacji:** użycie skilla zwiększa jego XP i poziom, panel odzwierciedla stan w czasie rzeczywistym.
 
-## M6 — Meta-progresja i raport próby
-- [ ] Trwały profil (`meta/profile.rs`) niezależny od zapisu próby
-- [ ] Panel „Od ostatniej próby": diff stanu trwałego (`▲`/`▼`)
-- [ ] Ekran śmierci z raportem: głębokość, zabójca, rekordy, odblokowania
-- [ ] Insight jako waluta meta + drzewko trwałych ulepszeń
-- [ ] Migracje formatu zapisu (wersjonowanie)
+## M6 — Meta-progresja i raport próby (2026-12-11)
+- [x] Trwały profil (`meta/profile.rs`) niezależny od zapisu próby
+- [x] Panel „Od ostatniej próby": diff stanu trwałego (`▲`/`▼`)
+- [x] Ekran śmierci z raportem: głębokość, zabójca, rekordy, odblokowania
+- [x] Insight jako waluta meta + drzewko trwałych ulepszeń
+- [x] Migracje formatu zapisu (wersjonowanie)
 
 **Kryterium akceptacji:** po śmierci i restarcie panel pokazuje poprawne delty, a postępy są zachowane.
 
@@ -123,3 +123,5 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 | 2026-12-09 | M4 | Dodano HANDOFF.md — pełny stan projektu dla nowej sesji. |
 | 2026-12-10 | M5 | Skille, perki i statusy: `sim/skills.rs` (5 umiejętności, XP 40/poziom, awans z przeniesieniem nadmiaru), `sim/status.rs` (krwawienie/otrucie/siła, odświeżanie bez stackowania), XP z akcji (Combat/Melee/Magic/Stealth/Dodge) bez RNG, kolejność `step` z tikiem statusów przed AI, śmierć od statusu (`Cause::Status`), content `skills.toml` + perki (informacyjne), `on_hit` potworów (szczur trucizna, ghul krwawienie), mikstura siły, `Action::Unequip` (darmowa), save v2 z migracją v1, panel umiejętności/statusów z realnych danych, HUD XP z `overall_progress`, klawisze `b/p/a/r` w overlayu, ekran śmierci z przyczyną; 202 testy. |
 | 2026-12-10 | M5 | Poprawki po przeglądzie: Stealth XP tylko dla widocznego potwora (FOV), testy `SkillRaised` z `step`, szczur zatruwa, walidacja `Heal(0)`/`Strength(0)`, komentarz o asymetrii migracji, doc-comment `panel()`, literówka placeholdera; 207 testów. |
+| 2026-12-11 | M6 | Profil meta v2 (`runs`, `best_depth`, `best_kills`, `total_kills`, `insights`, `upgrades`, `last_run`), formuła insightów `(depth + kills/2).max(1)`, koszt `cost * (L+1)`, drzewko `upgrades.toml` (witalność/potęga/ochrona z walidacją i prerekwizytami), `sim/progression.rs` (`Bonuses`), `World::new_with`, bonusy w `App::open`/`restart`, jawna migracja zapisu `migrate` v1→v2 i odrzucenie v3. |
+| 2026-12-11 | M6 | Raport śmierci (insighty, rekordy, numer próby) zapisywany raz przez `run_recorded`, stabilny `cause` (`monster` / `status:<id>`), panel „Od ostatniej próby” z deltami `▲`/`▼`, overlay ulepszeń pod `m` (zakup `e`, trwały zapis profilu, blokady), ekran śmierci i overlay w 100×30/120×40; 242 testy. |
