@@ -510,7 +510,7 @@ fn collect_walkable(map: &Map) -> Vec<Point> {
 }
 
 /// Returns `true` when every walkable tile is reachable from `start`.
-fn is_fully_connected(map: &Map, start: Point) -> bool {
+pub(crate) fn is_fully_connected(map: &Map, start: Point) -> bool {
     if !map.is_walkable(start) {
         return false;
     }

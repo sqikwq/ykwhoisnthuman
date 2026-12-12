@@ -11,19 +11,19 @@ jest deterministyczna (seed + `ChaCha8Rng`), niezależna od UI i testowalna head
 Ukończone są etapy M0–M6: szkielet, layout Preset A, mapa/FOV/kamera, walka/AI,
 przedmioty/ekwipunek z zapisem JSON i trwałym profilem, skille, perki i statusy
 oraz meta-progresja z raportem próby. Trwa etap **M7 — zawartość i balans**:
-wdrożono biomy (1/4), kolejne części to bossy/minibossy, bestiariusz i zegar
-zagłady. Od tego miejsca zaczynaj pracę.
+wdrożono biomy (1/4) i vaulty z lootem i strażnikami (2/4), kolejne części to
+bossy/minibossy, bestiariusz, klątwy i zegar zagłady. Od tego miejsca zaczynaj pracę.
 
 ## 2. Stan na dziś
 
 | Pole | Wartość |
 |---|---|
-| Data | 2026-12-11 |
+| Data | 2026-12-12 |
 | Branch | `laptop` |
-| Ostatni commit | `8924809` |
+| Ostatni commit | `e7bad5c` |
 | Etapy ukończone | M0, M1, M2, M3, M4, M5, M6 |
-| Następny etap | M7 — Zawartość i balans (biomy: 1/4 gotowe) |
-| Testy | **271 passed**, 0 failed |
+| Następny etap | M7 — Zawartość i balans (biomy 1/4, vaulty 2/4 gotowe) |
+| Testy | **294 passed**, 0 failed |
 | CI | zielone: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build`, `cargo test` |
 | Toolchain | Rust **1.88.0** (`rust-toolchain.toml`, komponenty `rustfmt`, `clippy`) |
 
@@ -101,7 +101,8 @@ src/meta/profile.rs  // profile.json v2: known_items, rekordy, insighty, upgrade
 src/content/mod.rs   // ładowanie i walidacja TOML przez include_str! + LazyLock
 src/content/monsters.toml // 6 gatunków: szczur, szkielet, ghul, kultysta, ogar, golem (+ on_hit)
 src/content/items.toml    // 13 itemów + pule wyglądów mikstur/zwojów (+ filtr biomów)
-src/content/biomes.toml   // 3 biomy: palety, pule potworów z wagami, puste vaulty
+src/content/biomes.toml   // 3 biomy: palety, pule potworów z wagami, referencje vaultów
+src/content/vaults.toml   // 3 prefabrykaty (layouty z otworem, lootem i strażnikiem)
 src/content/skills.toml   // 5 umiejętności + po jednym perku
 src/content/upgrades.toml // 3 ulepszenia meta: witalność, potęga, ochrona
 src/sim/mod.rs       // deklaracje modułów
@@ -115,7 +116,8 @@ src/sim/status.rs    // StatusKind, Status, nakładanie/tik, bonus Siły
 src/sim/point.rs     // Point (i32), offset, chebyshev
 src/sim/map.rs       // Map 120×60, kafle, FOV shadowcasting (ŹRÓDŁO PRAWDY FOV)
 src/sim/procgen.rs   // BSP (nieparzyste) / CA (parzyste), walidacja, floor_seed
-src/sim/spawn.rs     // deterministyczne itemy na piętrze (własny strumień RNG)
+src/sim/vault.rs     // prefabrykaty: szansa, wybór miejsca, stampowanie, revert
+src/sim/spawn.rs     // deterministyczne itemy na piętrze + loot vaultów (własny strumień RNG)
 src/sim/rng.rs       // GameRng nad ChaCha8Rng, serializowany w save
 src/sim/entity.rs    // Monster + AiState
 src/sim/ai.rs        // decyzje AI, A*, percepcja przez czysty FOV
@@ -150,23 +152,42 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
   `seed ^ (floor * 0x9E3779B97F4A7C15)`, próby procgenu
   `floor_seed ^ (attempt * 0x9E3779B97F4A7C15)`. Osobne strumienie: walka
   `seed ^ 0x9E3779B97F4A7C15`, spawn `floor_seed ^ 0x5EED_5EED_5EED_5EED`, itemy
-  `floor_seed ^ 0x17E3_5EED_17E3_5EED`, disguise `seed ^ 0xD15C_0D15_C0DE_5EED`;
+  `floor_seed ^ 0x17E3_5EED_17E3_5EED`, loot vaultów
+  `floor_seed ^ 0x10A7_5EED_10A7_5EED`, strażnicy vaultów
+  `floor_seed ^ 0x6A17_5EED_6A17_5EED`, vaulty
+  `floor_seed ^ 0x7A17_5EED_7A17_5EED`, disguise `seed ^ 0xD15C_0D15_C0DE_5EED`;
   stan RNG jest w save, więc losowość jest ciągła po wznowieniu.
 - **Procgen:** nieparzyste piętra BSP, parzyste cellular automata; łączenie komponentów
   L-korytarzami i walidacja (flood fill od gracza, jedna `StairsDown`, min. 25% podłogi,
   maks. 5 prób). Start–schody ≥ 5 (relaksacja do 3), start na otwartym kaflu,
-  `fallback_floor()` awaryjnie; vaulty w M7.
+  `fallback_floor()` awaryjnie. Vaulty nakłada po procgenie `sim/vault.rs`.
+- **Vaulty:** `content/vaults.toml` trzyma 3 prefabrykaty (`crypt_ossuary`
+  Krypty, `scorched_forge` Zgliszcza, `forge_cache` Kuźnie ze strażnikiem).
+  Layout to prostokąt `#`/`.`/`$`/`g` (3..=15 × 3..=15) z dokładnie jednym
+  otworem `.` w obramowaniu (bez narożnika) i ≥ 1 `$`; walidacja sprawdza też
+  znane biomy, a `biomes.toml` referencjonuje vaulty w obie strony. Umieszczanie
+  tylko od piętra 2, szansa 50%, własny strumień
+  `floor_seed ^ 0x7A17_5EED_7A17_5EED`; kandydat to prostokąt wyłącznie z
+  `Floor`, w granicach mapy z marginesem 1, ≥ 3 kafle od startu i schodów, z
+  podłogą za otworem. Stampowanie `#`→`Wall`, potem flood fill (jedna komponenta,
+  jedne schody); porażka = pełny revert i kolejny kandydat (maks. 24). Jeden
+  vault na piętro; `World::populate_floor` dokłada loot (pula itemów: biom +
+  piętro) i strażników (pula potworów biomu). Kolejność: procgen → vaulty →
+  loot → itemy (bez kafli vaulta) → potwory (bez lootu/strażników/itemów) →
+  strażnicy. Zapis bez zmian (mapa, itemy i potwory już w save).
 - **FOV i kamera:** `map::visible_tiles` / `visible_tiles_into` to czyste funkcje
   używane przez `compute_fov` i percepcję potworów (promień 8, 8 oktantów); kamera
   w `ui/map_view.rs` centruje na graczu i clampuje do krawędzi mapy.
-- **Content:** `monsters.toml`, `items.toml`, `skills.toml`, `upgrades.toml`
-  i `biomes.toml` wkompilowane przez `include_str!`; walidacja `LazyLock` panikuje
-  na duplikaty, złe glify, brak/nielegalny efekt, ujemne statystyki, zerową wagę,
-  złe `on_hit` (status spoza `poison`/`bleed`, chance > 100, turns < 1), złe
-  ulepszenia (zerowy bonus, `cost`/`max_level` < 1, nieistniejący prerekwizyt)
-  oraz złe biomy (nieznany `BiomeId`, kolor spoza `BIOME_COLORS`, nieistniejący
-  potwór, waga 0, `min_floor` 0). Katalog: 6 potworów, 13 itemów, 5 umiejętności
-  z perkami, 3 ulepszenia meta, 3 biomy.
+- **Content:** `monsters.toml`, `items.toml`, `skills.toml`, `upgrades.toml`,
+  `biomes.toml` i `vaults.toml` wkompilowane przez `include_str!`; walidacja
+  `LazyLock` panikuje na duplikaty, złe glify, brak/nielegalny efekt, ujemne
+  statystyki, zerową wagę, złe `on_hit` (status spoza `poison`/`bleed`,
+  chance > 100, turns < 1), złe ulepszenia (zerowy bonus, `cost`/`max_level` < 1,
+  nieistniejący prerekwizyt), złe biomy (nieznany `BiomeId`, kolor spoza
+  `BIOME_COLORS`, nieistniejący potwór, waga 0, `min_floor` 0, nieistniejący
+  vault) oraz złe vaulty (duplikaty, puste nazwy, znane biomy, nieprostokątny
+  layout, zły znak, brak/dwa otwory, brak lootu). Katalog: 6 potworów, 13 itemów,
+  5 umiejętności z perkami, 3 ulepszenia meta, 3 biomy, 3 vaulty.
 - **Biomy:** `sim/biome.rs::BiomeId` mapuje piętra 1–2 Krypty, 3–4 Zgliszcza,
   5–6 Kuźnie i powtarza cykl; `World::biome()` liczy biom z `floor`, więc zapis
   go nie przechowuje. `content/biomes.toml` trzyma nazwy, palety
@@ -200,7 +221,7 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - **Layout Preset A:** sidebar `clamp(W/5, 22, 30)`, HUD `clamp(H/6, 5, 8)`, mapa
   reszta, minimum 100×30; HUD 44/28/28 (bohater/ekwipunek/log), HP z `max_hp_total()`.
 
-## 8. Co dokładnie działa (M0–M6)
+## 8. Co dokładnie działa (M0–M6 oraz M7 w toku)
 
 - [x] TUI: panic-safe terminal, layout Preset A (resize, min. 100×30), sidebar z 3 zakładkami, overlay debug `F1`.
 - [x] Loch: determinizm z seeda, procgen BSP/CA, walidacja (1000 seedów × piętra 1–3), FOV, mgła wojny, kamera.
@@ -208,6 +229,7 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - [x] Walka: obrażenia, 10% kryt, bump-atak, śmierć, restart `r`, ekran śmierci.
 - [x] Potwory: 4 gatunki, AI `Asleep`/`Patrol`/`Chase`/`Flee`/`Investigate`, A*, hałas.
 - [x] Biomy M7 (1/4): `BiomeId` z mapowaniem pięter, `biomes.toml` (palety + pule), `hound`/`golem`, itemy `ember_charm`/`bog_ring` z filtrem biomów, paleta kafli i tytuł `Piętro N — Biom`, sweep 1000 seedów × piętra 1–6.
+- [x] Vaulty M7 (2/4): `vaults.toml` z 3 prefabrykatami i walidacją, referencje z biomów, `sim/vault.rs` (szansa 50% od piętra 2, kandydaci tylko na `Floor`, stampowanie z revertem), loot i strażnicy w `World::populate_floor`, sweep 1000 seedów × piętra 1–6.
 - [x] Itemy: 4 sloty, mikstury/zwoje, pickup/use/equip/drop, identyfikacja, itemy na mapie w FOV.
 - [x] Save/profil: atomowy JSON v1, autosave, permadeath, `known_items` przeżywające śmierć.
 - [x] UI: overlay ekwipunku `i` (nawigacja, `e`, `d`), HUD z HP, sprzętem i sumami ataku/obrony.
@@ -237,6 +259,7 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - **`?` ekran pomocy** — planowany w M8; obecnie nieobsługiwany w `app.rs`.
 - **`content::skill(SkillId)`** — jedyny wyjątek od „content nie zna sim”; `content` importuje czysty `SkillId`. Nie dokładać tam logiki.
 - **Migracje zapisu i profilu** — save v1→v2 oraz profil v0/v1→v2 obsłużone; profil o wersji przyszłej (> 2) jest odrzucany, a uszkodzony dokument przenoszony do `profile.corrupt-*.json` i raportowany. Przyszłe wersje dodawać w `migrate`/`load` z testem.
+- **Vaulty są opcjonalne i tylko od piętra 2** — 50% szans na piętro i jeden vault; przy zerwanej spójności stampowanie jest w pełni revertowane, więc piętro może zostać bez vaulta. Zapis nie przechowuje informacji o vaulcie (mapa, itemy i potwory już w save).
 
 ## 10. Następny etap M7 — plan wykonania
 
@@ -247,7 +270,7 @@ Cel z `roadmap.md`: zawartość i balans. Punkt startowy:
 3. **Bestiariusz** — trwała wiedza o słabościach potworów, czytana z profilu.
 4. **Mutacje/klątwy** — tradeoffy nakładane przy zejściu; wpływ na statystyki i AI.
 5. **Zegar zagłady** — presja czasowa na piętrze.
-6. **Vaulty** — prefabrykaty mapy + loot, przeniesione z M2.
+6. **Vaulty** — prefabrykaty mapy + loot, przeniesione z M2. **(2/4 gotowe: 2026-12-12)**
 7. **Balans i sweep** — 1000 seedów: win rate, długość prób, krzywa trudności.
 
 ## 11. Zasady pracy agenta (bramki)
@@ -271,8 +294,13 @@ cargo test
 
 | Sprawdzenie | Komenda | Oczekiwany wynik |
 |---|---|---|
-| Wszystkie testy | `cargo test` | **271 passed**, 0 failed |
+| Wszystkie testy | `cargo test` | **294 passed**, 0 failed |
 | Sweep 1000 seedów (mapy) | `cargo test thousand_seeds_are_connected_and_have_one_stairs` | ok (piętra 1–6) |
+| Sweep 1000 seedów (vaulty) | `cargo test sim::vault::tests::thousand_seeds_keep_vaulted_floors_valid` | ok |
+| Vault: determinizm | `cargo test sim::vault::tests::placement_is_deterministic` | ok |
+| Vault: revert przy zerwanej spójności | `cargo test sim::vault::tests::try_stamp_reverts` | ok |
+| Vault: piętro 1 bez vaulta | `cargo test sim::vault::tests::floor_one_never_places_a_vault` | ok |
+| Vault: walidacja prefabów | `cargo test content::tests::vault_validation` | ok |
 | Sweep 1000 seedów (potwory) | `cargo test thousand_seeds_spawn_valid_monsters_on_six_floors` | ok |
 | Sweep 1000 seedów (itemy) | `cargo test thousand_seeds_spawn_valid_items_on_six_floors` | ok |
 | Biomy: cykl pięter | `cargo test sim::biome::tests` | ok |
@@ -298,4 +326,4 @@ cargo test
 | PTY smoke | ręcznie: `cargo run -- --seed 1 --new --save-dir /tmp/ykw-smoke`, zagraj turę, wyjdź `q` | terminal wraca do normalnego trybu, brak paniki |
 
 Uwaga: `cargo run` jest interaktywne (TUI) — agent nie uruchamia go w testach.
-Liczbę 271 weryfikuje sama komenda `cargo test`.
+Liczbę 294 weryfikuje sama komenda `cargo test`.

@@ -87,7 +87,7 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 - [ ] Bestiariusz uczący słabości
 - [ ] Mutacje/klątwy z tradeoffem
 - [ ] Zegar zagłady na piętrze
-- [ ] Vaulty z zawartością (prefabrykaty + loot)
+- [x] Vaulty z zawartością (prefabrykaty + loot) (2026-12-12)
 - [ ] Sweep symulacji na 1000 seedów (win rate, długość prób)
 
 **Kryterium akceptacji:** brak przegenerowanych/nieprzechodnich lochów, krzywa trudności rośnie z głębokością.
@@ -127,3 +127,4 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 | 2026-12-11 | M6 | Raport śmierci (insighty, rekordy, numer próby) zapisywany raz przez `run_recorded`, stabilny `cause` (`monster` / `status:<id>`), panel „Od ostatniej próby” z deltami `▲`/`▼`, overlay ulepszeń pod `m` (zakup `e`, trwały zapis profilu, blokady), ekran śmierci i overlay w 100×30/120×40; 242 testy. |
 | 2026-12-11 | M6 | Poprawki po przeglądzie: profil odrzuca przyszłe wersje (v0→v1→v2), uszkodzony `profile.json` trafia do `profile.corrupt-{timestamp}.json` i jest raportowany (App loguje ostrzeżenie), wczytana próba zachowuje własny seed (`open`/`restart` liczą od `world.seed`), `record_death` ustawia flagę po potwierdzeniu śmierci, ekran śmierci pokazuje odblokowane perki, overlay ulepszeń liczy wysokość z liczby wpisów; 251 testów. |
 | 2026-12-11 | M7 (1/4) | Biomy: `sim/biome.rs` (`BiomeId` + `for_floor` 1–2 Krypty, 3–4 Zgliszcza, 5–6 Kuźnie, cykl 6 pięter), `content/biomes.toml` (palety `crypt/scorch/forge`, pule potworów z wagami i `min_floor`, puste `vaults`), walidacja `BIOME_COLORS`/potworów/wag, nowe gatunki `hound` i `golem`, itemy `ember_charm` (Kuźnie) i `bog_ring` (Krypty) z filtrem `biomes`, spawn potworów i itemów per biom (piętro 1 nadal tylko szczur/szkielet), palety kafli i tytuł `Piętro N — Biom` w mapie, sweep 1000 seedów × piętra 1–6; 271 testów. |
+| 2026-12-12 | M7 (2/4) | Vaulty: `src/content/vaults.toml` (3 prefabrykaty `crypt_ossuary`/`scorched_forge`/`forge_cache`; prostokąt `#`/`.`/`$`/`g`, obramowanie z jednym otworem, ≥1 loot) z walidacją `LazyLock` i referencjami w `biomes.toml` (`vaults = [...]` + zgodność dwukierunkowa), `sim/vault.rs` (własny strumień `floor_seed ^ 0x7A17_5EED_7A17_5EED`, tylko od piętra 2, 50%, kandydaci wyłącznie na `Floor` z marginesem, start/schody ≥ 3, otwór łączy się z podłogą, stampowanie `#`→`Wall`, flood fill + revert przy zerwanej spójności, maks. 24 próby), integracja `World::populate_floor` (kolejność: procgen → vaulty → loot → itemy → potwory → strażnicy), loot z puli itemów i strażnicy z puli potworów, deterministyczne testy i sweep 1000 seedów × piętra 1–6; 294 testy. |

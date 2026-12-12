@@ -23,6 +23,7 @@ use crate::sim::rng::GameRng;
 use crate::sim::skills::{SkillId, Skills};
 use crate::sim::spawn;
 use crate::sim::status::{self, STATUS_DAMAGE, Status, StatusKind};
+use crate::sim::vault;
 
 /// The player's starting and maximum hit points.
 const PLAYER_MAX_HP: i32 = 50;
@@ -36,6 +37,8 @@ pub const INVENTORY_MAX: usize = 20;
 const COMBAT_SEED_SALT: u64 = 0x9E37_79B9_7F4A_7C15;
 /// Salt for the independent monster-spawn RNG stream.
 const SPAWN_SEED_SALT: u64 = 0x5EED_5EED_5EED_5EED;
+/// Salt for the independent vault-guard RNG stream.
+const VAULT_GUARD_SEED_SALT: u64 = 0x6A17_5EED_6A17_5EED;
 /// Salt for the deterministic potion/scroll disguise assignment.
 const DISGUISE_SEED_SALT: u64 = 0xD15C_0D15_C0DE_5EED;
 /// Base number of monsters on floor one.
@@ -178,7 +181,7 @@ impl World {
     /// attack, and defense. Identical seeds still produce identical dungeons:
     /// bonuses never touch the RNG streams.
     pub fn new_with(seed: u64, known: &BTreeSet<String>, bonuses: Bonuses) -> Self {
-        let generated = procgen::generate(seed, 1);
+        let mut generated = procgen::generate(seed, 1);
         let disguises = build_disguises(seed);
         let mut identified: BTreeSet<&'static str> = BTreeSet::new();
 
@@ -200,15 +203,8 @@ impl World {
             equipment: Equipment::default(),
             statuses: Vec::new(),
         };
-        let ground = spawn::spawn_items(
-            seed,
-            1,
-            BiomeId::for_floor(1),
-            &generated.map,
-            generated.player_start,
-        );
-        let blocked: Vec<Point> = ground.iter().map(|item| item.pos).collect();
-        let monsters = spawn_monsters(seed, 1, &generated.map, generated.player_start, &blocked);
+        let (ground, monsters) =
+            populate_floor(seed, 1, &mut generated.map, generated.player_start);
         let visibility_scratch =
             vec![false; usize::from(generated.map.width()) * usize::from(generated.map.height())];
 
@@ -705,26 +701,13 @@ impl World {
 
     /// Replaces the current floor with `floor`, its items, and its monsters.
     fn load_floor(&mut self, floor: u32) {
-        let generated = procgen::generate(self.seed, floor);
-        let biome = BiomeId::for_floor(floor);
-        let ground = spawn::spawn_items(
-            self.seed,
-            floor,
-            biome,
-            &generated.map,
-            generated.player_start,
-        );
-        let blocked: Vec<Point> = ground.iter().map(|item| item.pos).collect();
+        let mut generated = procgen::generate(self.seed, floor);
+        let (ground, monsters) =
+            populate_floor(self.seed, floor, &mut generated.map, generated.player_start);
 
         self.floor = floor;
         self.player.pos = generated.player_start;
-        self.monsters = spawn_monsters(
-            self.seed,
-            floor,
-            &generated.map,
-            generated.player_start,
-            &blocked,
-        );
+        self.monsters = monsters;
         self.ground = ground;
         self.visibility_scratch.resize(
             usize::from(generated.map.width()) * usize::from(generated.map.height()),
@@ -837,6 +820,67 @@ impl World {
 
         false
     }
+}
+
+/// Populates `map` for `floor` with its vault, items, and monsters.
+///
+/// Order is fixed and deterministic:
+/// 1. the optional vault stamps its walls and reports loot/guard tiles;
+/// 2. vault loot lands on those tiles from the item pool;
+/// 3. the regular item spawn skips every vault tile;
+/// 4. the regular monster spawn skips loot, guards, and items;
+/// 5. vault guards are appended last, so placing a vault never shifts the
+///    regular monster stream.
+fn populate_floor(
+    seed: u64,
+    floor: u32,
+    map: &mut Map,
+    player: Point,
+) -> (Vec<GroundItem>, Vec<Monster>) {
+    let biome = BiomeId::for_floor(floor);
+    let placement = find_stairs(map)
+        .and_then(|stairs| vault::place_vault(seed, floor, biome, map, player, stairs));
+
+    let (loot, guards) = match &placement {
+        Some(placement) => (placement.loot.clone(), placement.guards.clone()),
+        None => (Vec::new(), Vec::new()),
+    };
+
+    let mut ground = spawn::spawn_vault_loot(seed, floor, biome, &loot);
+    let mut blocked = loot;
+    blocked.extend(&guards);
+
+    let items = spawn::spawn_items(seed, floor, biome, map, player, &blocked);
+    blocked.extend(items.iter().map(|item| item.pos));
+    ground.extend(items);
+
+    let mut monsters = spawn_monsters(seed, floor, map, player, &blocked);
+    monsters.extend(spawn_guards(seed, floor, biome, &guards));
+
+    (ground, monsters)
+}
+
+/// Finds the downstairs tile, if the floor has one.
+fn find_stairs(map: &Map) -> Option<Point> {
+    let width = i32::from(map.width());
+    let height = i32::from(map.height());
+
+    (0..height)
+        .flat_map(|y| (0..width).map(move |x| Point::new(x, y)))
+        .find(|&point| map.get(point) == Some(Tile::StairsDown))
+}
+
+/// Places one monster on each vault guard tile.
+///
+/// Guards come from the biome's weighted pool with the same `min_floor` filter
+/// as regular spawns, but use their own RNG stream.
+fn spawn_guards(seed: u64, floor: u32, biome: BiomeId, positions: &[Point]) -> Vec<Monster> {
+    let mut rng = GameRng::new(procgen::floor_seed(seed, floor) ^ VAULT_GUARD_SEED_SALT);
+
+    positions
+        .iter()
+        .map(|&pos| Monster::new(pick_template(&mut rng, floor, biome), pos))
+        .collect()
 }
 
 /// Builds the monsters for `floor` from an independent spawn RNG stream.
@@ -1077,13 +1121,48 @@ mod tests {
         content::item(id).expect("item template exists")
     }
 
-    fn assert_valid_ground(world: &World) {
-        let expected = spawn::item_count(world.floor) as usize;
+    /// Largest loot count across the vault catalogue (one vault per floor).
+    fn vault_loot_max() -> usize {
+        content::vaults()
+            .vault
+            .iter()
+            .map(|vault| {
+                vault
+                    .layout
+                    .iter()
+                    .flat_map(|row| row.chars())
+                    .filter(|&tile| tile == '$')
+                    .count()
+            })
+            .max()
+            .unwrap_or(0)
+    }
 
-        assert_eq!(
-            world.ground.len(),
-            expected,
-            "seed {} floor {} spawned {} items",
+    /// Largest guard count across the vault catalogue (one vault per floor).
+    fn vault_guard_max() -> usize {
+        content::vaults()
+            .vault
+            .iter()
+            .map(|vault| {
+                vault
+                    .layout
+                    .iter()
+                    .flat_map(|row| row.chars())
+                    .filter(|&tile| tile == 'g')
+                    .count()
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn assert_valid_ground(world: &World) {
+        let base = spawn::item_count(world.floor) as usize;
+
+        // A floor can additionally hold one vault's loot on top of the regular
+        // spawn, so exact equality only holds for vault-free floors.
+        assert!(
+            world.ground.len() >= base && world.ground.len() <= base + vault_loot_max(),
+            "seed {} floor {} spawned {} items (base {base})",
             world.seed,
             world.floor,
             world.ground.len()
@@ -1108,8 +1187,10 @@ mod tests {
                 item.pos
             );
             assert_ne!(item.pos, world.player.pos);
+            // Regular spawns keep four tiles; vault loot keeps the vault's
+            // three-tile clearance from the start.
             assert!(
-                item.pos.chebyshev(world.player.pos) >= 4,
+                item.pos.chebyshev(world.player.pos) >= 3,
                 "seed {} floor {}: item only {} away",
                 world.seed,
                 world.floor,
@@ -1144,17 +1225,17 @@ mod tests {
     }
 
     fn assert_valid_spawn(world: &World) {
-        let expected = spawn_spec(world.floor);
+        let base = spawn_spec(world.floor);
 
-        assert_eq!(
-            world.monsters.len(),
-            expected,
-            "seed {} floor {} spawned {} monsters",
+        // One vault can add a guard on top of the regular spawn.
+        assert!(
+            world.monsters.len() >= base && world.monsters.len() <= base + vault_guard_max(),
+            "seed {} floor {} spawned {} monsters (base {base})",
             world.seed,
             world.floor,
             world.monsters.len()
         );
-        assert!(world.monsters.len() <= SPAWN_MAX as usize);
+        assert!(world.monsters.len() <= SPAWN_MAX as usize + vault_guard_max());
 
         let mut seen = HashSet::new();
 
@@ -1180,7 +1261,16 @@ mod tests {
                 "monster spawned on the stairs"
             );
             assert!(
-                monster.pos.chebyshev(world.player.pos) >= SPAWN_MIN_DISTANCE,
+                world.ground.iter().all(|item| item.pos != monster.pos),
+                "seed {} floor {}: monster and item share {}",
+                world.seed,
+                world.floor,
+                monster.pos
+            );
+            // Regular spawns keep ten tiles; vault guards keep the vault's
+            // three-tile clearance from the start.
+            assert!(
+                monster.pos.chebyshev(world.player.pos) >= 3,
                 "seed {} floor {}: monster only {} away",
                 world.seed,
                 world.floor,
@@ -1538,8 +1628,7 @@ mod tests {
         assert_eq!(world.floor, 2);
         assert_eq!(world.turn, 1);
         assert_ne!(old_count, world.monsters.len());
-        assert_eq!(world.monsters.len(), spawn_spec(2));
-        assert_eq!(world.monsters.len(), 7);
+        assert!(world.monsters.len() >= spawn_spec(2));
         assert!(events.contains(&Event::Descended { floor: 2 }));
         assert_valid_spawn(&world);
     }
@@ -1556,6 +1645,23 @@ mod tests {
                 assert_valid_spawn(&world);
             }
         }
+    }
+
+    #[test]
+    fn some_floors_get_extra_vault_loot_and_guards() {
+        let mut saw_extra_loot = false;
+        let mut saw_guard = false;
+
+        for seed in 0..100 {
+            let mut world = World::new(seed);
+            world.load_floor(5);
+
+            saw_extra_loot |= world.ground.len() > spawn::item_count(5) as usize;
+            saw_guard |= world.monsters.len() > spawn_spec(5);
+        }
+
+        assert!(saw_extra_loot, "no forge floor received vault loot");
+        assert!(saw_guard, "no forge floor received a vault guard");
     }
 
     #[test]

@@ -123,6 +123,40 @@ pub struct BiomeDb {
     pub biome: Vec<BiomeTemplate>,
 }
 
+/// One vault prefab: a rectangular layout plus its biome and floor limits.
+///
+/// Layout characters are `#` (wall), `.` (floor), `$` (loot), and `g` (guard).
+/// Validation guarantees a rectangle of equal-length rows, a closed border with
+/// exactly one opening, and at least one loot tile.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VaultTemplate {
+    /// Stable machine identifier, referenced from `biomes.toml`.
+    pub id: String,
+    /// Polish display name.
+    pub name: String,
+    /// Rows of the layout, all of the same length.
+    pub layout: Vec<String>,
+    /// Biome ids this vault belongs to.
+    #[serde(default)]
+    pub biomes: Vec<String>,
+    /// Shallowest floor on which the vault may appear.
+    pub min_floor: u32,
+    /// Relative weight inside the biome's vault pool.
+    pub weight: u32,
+}
+
+/// The full vault catalogue.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VaultDb {
+    /// All vaults, in file order.
+    pub vault: Vec<VaultTemplate>,
+}
+
+/// Smallest accepted vault width and height.
+pub const VAULT_MIN_SIDE: usize = 3;
+/// Largest accepted vault width and height.
+pub const VAULT_MAX_SIDE: usize = 15;
+
 /// One perk unlocked when a skill reaches its level.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SkillPerk {
@@ -340,6 +374,16 @@ static BIOMES: LazyLock<BiomeDb> = LazyLock::new(|| {
     db
 });
 
+static VAULTS: LazyLock<VaultDb> = LazyLock::new(|| {
+    let db: VaultDb = match toml::from_str(include_str!("vaults.toml")) {
+        Ok(db) => db,
+        Err(error) => panic!("invalid vaults.toml: {error}"),
+    };
+
+    validate_vaults(&db);
+    db
+});
+
 /// Returns the validated monster catalogue.
 pub fn monsters() -> &'static MonsterDb {
     &MONSTERS
@@ -363,6 +407,11 @@ pub fn upgrades() -> &'static UpgradeDb {
 /// Returns the validated biome catalogue.
 pub fn biomes() -> &'static BiomeDb {
     &BIOMES
+}
+
+/// Returns the validated vault catalogue.
+pub fn vaults() -> &'static VaultDb {
+    &VAULTS
 }
 
 /// Looks up a biome template by its stable id.
@@ -402,6 +451,11 @@ pub fn monster(id: &str) -> Option<&'static MonsterTemplate> {
 /// Looks up an upgrade template by its stable id.
 pub fn upgrade(id: &str) -> Option<&'static UpgradeTemplate> {
     upgrades().upgrade.iter().find(|upgrade| upgrade.id == id)
+}
+
+/// Looks up a vault template by its stable id.
+pub fn vault(id: &str) -> Option<&'static VaultTemplate> {
+    vaults().vault.iter().find(|vault| vault.id == id)
 }
 
 /// Checks the invariants that the simulation and UI rely on.
@@ -731,6 +785,16 @@ fn validate_biomes(db: &BiomeDb) {
         BiomeId::ALL.len()
     );
 
+    for (index, biome) in db.biome.iter().enumerate() {
+        assert!(
+            !db.biome[index + 1..]
+                .iter()
+                .any(|other| other.id == biome.id),
+            "duplicate biome id `{}`",
+            biome.id
+        );
+    }
+
     for biome in &db.biome {
         assert!(
             BiomeId::from_id(&biome.id).is_some(),
@@ -782,28 +846,28 @@ fn validate_biomes(db: &BiomeDb) {
             );
         }
 
-        for (index, vault) in biome.vaults.iter().enumerate() {
+        for (index, vault_id) in biome.vaults.iter().enumerate() {
             assert!(
-                !vault.is_empty(),
+                !vault_id.is_empty(),
                 "biome `{}` has an empty vault id",
                 biome.id
             );
             assert!(
-                !biome.vaults[index + 1..].contains(vault),
-                "biome `{}` has duplicate vault `{vault}`",
+                !biome.vaults[index + 1..].contains(vault_id),
+                "biome `{}` has duplicate vault `{vault_id}`",
+                biome.id
+            );
+
+            let Some(template) = vault(vault_id) else {
+                panic!("biome `{}` lists unknown vault `{vault_id}`", biome.id);
+            };
+            assert!(
+                template.biomes.contains(&biome.id),
+                "vault `{}` does not list biome `{}`",
+                template.id,
                 biome.id
             );
         }
-    }
-
-    for (index, biome) in db.biome.iter().enumerate() {
-        assert!(
-            !db.biome[index + 1..]
-                .iter()
-                .any(|other| other.id == biome.id),
-            "duplicate biome id `{}`",
-            biome.id
-        );
     }
 
     for biome_id in BiomeId::ALL {
@@ -813,6 +877,129 @@ fn validate_biomes(db: &BiomeDb) {
             biome_id.id()
         );
     }
+}
+
+/// Checks the vault catalogue invariants.
+fn validate_vaults(db: &VaultDb) {
+    assert!(
+        !db.vault.is_empty(),
+        "vaults.toml must define at least one vault"
+    );
+
+    for (index, vault) in db.vault.iter().enumerate() {
+        assert!(!vault.id.is_empty(), "vault with an empty id");
+        assert!(
+            !vault.name.is_empty(),
+            "vault `{}` has an empty name",
+            vault.id
+        );
+        assert!(vault.weight > 0, "vault `{}` has zero weight", vault.id);
+        assert!(vault.min_floor >= 1, "vault `{}` has min_floor 0", vault.id);
+        assert!(
+            !vault.biomes.is_empty(),
+            "vault `{}` must list at least one biome",
+            vault.id
+        );
+        assert!(
+            !db.vault[index + 1..]
+                .iter()
+                .any(|other| other.id == vault.id),
+            "duplicate vault id `{}`",
+            vault.id
+        );
+
+        for (biome_index, biome) in vault.biomes.iter().enumerate() {
+            assert!(
+                BiomeId::from_id(biome).is_some(),
+                "vault `{}` lists unknown biome `{}`",
+                vault.id,
+                biome
+            );
+            assert!(
+                !vault.biomes[biome_index + 1..].contains(biome),
+                "vault `{}` lists biome `{}` twice",
+                vault.id,
+                biome
+            );
+        }
+
+        validate_vault_layout(&vault.id, &vault.layout);
+    }
+}
+
+/// Checks one vault layout: rectangle, closed border with one opening, loot.
+fn validate_vault_layout(id: &str, layout: &[String]) {
+    assert!(!layout.is_empty(), "vault `{id}` layout is empty");
+
+    let height = layout.len();
+    let width = layout[0].chars().count();
+
+    assert!(
+        (VAULT_MIN_SIDE..=VAULT_MAX_SIDE).contains(&width),
+        "vault `{id}` layout width {width} is outside {VAULT_MIN_SIDE}..={VAULT_MAX_SIDE}"
+    );
+    assert!(
+        (VAULT_MIN_SIDE..=VAULT_MAX_SIDE).contains(&height),
+        "vault `{id}` layout height {height} is outside {VAULT_MIN_SIDE}..={VAULT_MAX_SIDE}"
+    );
+
+    for row in layout {
+        assert!(
+            row.chars().count() == width,
+            "vault `{id}` layout rows must have equal length"
+        );
+
+        for tile in row.chars() {
+            assert!(
+                matches!(tile, '#' | '.' | '$' | 'g'),
+                "vault `{id}` layout has unknown tile `{tile}`"
+            );
+        }
+    }
+
+    let mut openings = Vec::new();
+    let mut loot = 0;
+
+    for (y, row) in layout.iter().enumerate() {
+        for (x, tile) in row.chars().enumerate() {
+            if tile == '$' {
+                loot += 1;
+            }
+
+            let border = x == 0 || y == 0 || x == width - 1 || y == height - 1;
+
+            if !border {
+                continue;
+            }
+
+            if tile == '.' {
+                openings.push((x, y));
+            } else {
+                assert!(
+                    tile == '#',
+                    "vault `{id}` border must be walls except one opening, found `{tile}`"
+                );
+            }
+        }
+    }
+
+    assert_eq!(
+        openings.len(),
+        1,
+        "vault `{id}` layout needs exactly one opening, found {}",
+        openings.len()
+    );
+
+    let (x, y) = openings[0];
+    let corner = (x == 0 || x == width - 1) && (y == 0 || y == height - 1);
+    assert!(
+        !corner,
+        "vault `{id}` opening must be on an edge, not in a corner"
+    );
+    assert!(
+        loot >= 1,
+        "vault `{id}` layout must contain at least one `$`"
+    );
 }
 
 #[cfg(test)]
@@ -948,7 +1135,7 @@ mod tests {
             assert_eq!(biome.id, biome_id.id());
             assert!(!biome.name.is_empty());
             assert!(!biome.monsters.is_empty());
-            assert!(biome.vaults.is_empty());
+            assert!(!biome.vaults.is_empty());
         }
 
         assert_eq!(biome(BiomeId::Crypts).name, "Zalane Krypty");
@@ -1319,6 +1506,138 @@ mod tests {
     fn biome_validation_rejects_a_missing_biome() {
         let mut db = copy_biomes();
         db.biome.pop();
+        validate_biomes(&db);
+    }
+
+    fn copy_vaults() -> VaultDb {
+        vaults().clone()
+    }
+
+    #[test]
+    fn vault_catalogue_lists_three_prefabs() {
+        let db = vaults();
+
+        assert_eq!(db.vault.len(), 3);
+
+        for (id, name, biome_id, min_floor, loot, guards) in [
+            ("crypt_ossuary", "Krypta ossuarium", "crypts", 2, 2, 0),
+            ("scorched_forge", "Spalona kuźnia", "scorched", 3, 2, 0),
+            ("forge_cache", "Kuźnicza skrytka", "forges", 5, 2, 1),
+        ] {
+            let vault = vault(id).unwrap_or_else(|| panic!("missing vault `{id}`"));
+            assert_eq!(vault.name, name);
+            assert_eq!(vault.biomes, vec![biome_id.to_owned()]);
+            assert_eq!(vault.min_floor, min_floor);
+            assert!(vault.weight > 0);
+
+            let cells: Vec<char> = vault.layout.iter().flat_map(|row| row.chars()).collect();
+            assert_eq!(cells.iter().filter(|&&cell| cell == '$').count(), loot);
+            assert_eq!(cells.iter().filter(|&&cell| cell == 'g').count(), guards);
+        }
+
+        for (biome_id, vault_id) in [
+            (BiomeId::Crypts, "crypt_ossuary"),
+            (BiomeId::Scorched, "scorched_forge"),
+            (BiomeId::Forges, "forge_cache"),
+        ] {
+            assert!(
+                biome(biome_id).vaults.iter().any(|id| id == vault_id),
+                "biome `{}` does not reference `{vault_id}`",
+                biome_id.id()
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate vault id")]
+    fn vault_validation_rejects_duplicate_ids() {
+        let mut db = copy_vaults();
+        let duplicate = db.vault[0].clone();
+        db.vault.push(duplicate);
+        validate_vaults(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "has zero weight")]
+    fn vault_validation_rejects_zero_weight() {
+        let mut db = copy_vaults();
+        db.vault[0].weight = 0;
+        validate_vaults(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "has min_floor 0")]
+    fn vault_validation_rejects_zero_min_floor() {
+        let mut db = copy_vaults();
+        db.vault[0].min_floor = 0;
+        validate_vaults(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "lists unknown biome")]
+    fn vault_validation_rejects_unknown_biomes() {
+        let mut db = copy_vaults();
+        db.vault[0].biomes = vec!["swamp".to_owned()];
+        validate_vaults(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "rows must have equal length")]
+    fn vault_validation_rejects_uneven_rows() {
+        let mut db = copy_vaults();
+        db.vault[0].layout[1].push('#');
+        validate_vaults(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown tile")]
+    fn vault_validation_rejects_unknown_tiles() {
+        let mut db = copy_vaults();
+        db.vault[0].layout[1] = "#..%..#".to_owned();
+        validate_vaults(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "needs exactly one opening")]
+    fn vault_validation_rejects_a_missing_opening() {
+        let mut db = copy_vaults();
+        db.vault[0].layout[6] = "#######".to_owned();
+        validate_vaults(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "needs exactly one opening")]
+    fn vault_validation_rejects_two_openings() {
+        let mut db = copy_vaults();
+        db.vault[0].layout[6] = "#.#.###".to_owned();
+        validate_vaults(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "must contain at least one")]
+    fn vault_validation_rejects_missing_loot() {
+        let mut db = copy_vaults();
+        db.vault[0].layout = db.vault[0]
+            .layout
+            .iter()
+            .map(|row| row.replace('$', "."))
+            .collect();
+        validate_vaults(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "lists unknown vault")]
+    fn biome_validation_rejects_unknown_vaults() {
+        let mut db = copy_biomes();
+        db.biome[0].vaults = vec!["missing_vault".to_owned()];
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "does not list biome")]
+    fn biome_validation_rejects_vaults_from_other_biomes() {
+        let mut db = copy_biomes();
+        db.biome[0].vaults = vec!["forge_cache".to_owned()];
         validate_biomes(&db);
     }
 }

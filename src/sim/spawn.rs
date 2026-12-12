@@ -14,6 +14,8 @@ use crate::sim::rng::GameRng;
 
 /// Salt for the independent item-spawn RNG stream.
 const ITEM_SEED_SALT: u64 = 0x17E3_5EED_17E3_5EED;
+/// Salt for the independent vault-loot RNG stream.
+const VAULT_LOOT_SEED_SALT: u64 = 0x10A7_5EED_10A7_5EED;
 /// Base number of items on floor one.
 const ITEM_BASE: u32 = 3;
 /// Extra items per two floors beyond the first.
@@ -26,13 +28,15 @@ const ITEM_MIN_DISTANCE: i32 = 4;
 /// Places the floor's items on plain floor tiles away from the player.
 ///
 /// `biome` filters the catalogue: an item with a non-empty `biomes` list only
-/// spawns when its list contains the current biome.
+/// spawns when its list contains the current biome. Tiles in `blocked` (vault
+/// loot and guards) are skipped so nothing shares a tile with a vault.
 pub fn spawn_items(
     seed: u64,
     floor: u32,
     biome: BiomeId,
     map: &Map,
     player: Point,
+    blocked: &[Point],
 ) -> Vec<GroundItem> {
     let count = item_count(floor) as usize;
     let mut rng = GameRng::new(procgen::floor_seed(seed, floor) ^ ITEM_SEED_SALT);
@@ -46,6 +50,7 @@ pub fn spawn_items(
             if map.get(point) != Some(Tile::Floor)
                 || point == player
                 || point.chebyshev(player) < ITEM_MIN_DISTANCE
+                || blocked.contains(&point)
             {
                 continue;
             }
@@ -62,6 +67,34 @@ pub fn spawn_items(
         };
         let index = rng.range(0, pool.len() as i32) as usize;
         let pos = pool.swap_remove(index);
+
+        items.push(GroundItem {
+            pos,
+            template_id: template.id.as_str(),
+        });
+    }
+
+    items
+}
+
+/// Places one item on each vault loot tile, using the same floor and biome
+/// filter as [`spawn_items`].
+///
+/// The vault-loot stream is independent of the regular item stream, so normal
+/// loot placement is unaffected by whether a vault exists.
+pub fn spawn_vault_loot(
+    seed: u64,
+    floor: u32,
+    biome: BiomeId,
+    positions: &[Point],
+) -> Vec<GroundItem> {
+    let mut rng = GameRng::new(procgen::floor_seed(seed, floor) ^ VAULT_LOOT_SEED_SALT);
+    let mut items = Vec::new();
+
+    for &pos in positions {
+        let Some(template) = pick_template(&mut rng, floor, biome) else {
+            break;
+        };
 
         items.push(GroundItem {
             pos,
@@ -135,6 +168,7 @@ mod tests {
                 BiomeId::for_floor(1),
                 &generated.map,
                 generated.player_start,
+                &[],
             );
 
             for item in &items {
@@ -152,8 +186,22 @@ mod tests {
         for floor in 1..=3 {
             let generated = procgen::generate(1234, floor);
             let biome = BiomeId::for_floor(floor);
-            let first = spawn_items(1234, floor, biome, &generated.map, generated.player_start);
-            let second = spawn_items(1234, floor, biome, &generated.map, generated.player_start);
+            let first = spawn_items(
+                1234,
+                floor,
+                biome,
+                &generated.map,
+                generated.player_start,
+                &[],
+            );
+            let second = spawn_items(
+                1234,
+                floor,
+                biome,
+                &generated.map,
+                generated.player_start,
+                &[],
+            );
 
             assert_eq!(first, second);
         }
@@ -171,6 +219,7 @@ mod tests {
                 BiomeId::Forges,
                 &generated.map,
                 generated.player_start,
+                &[],
             );
 
             for item in &items {
@@ -186,5 +235,38 @@ mod tests {
         }
 
         assert!(saw_ember, "no forge floor spawned an ember charm");
+    }
+
+    #[test]
+    fn vault_loot_lands_on_the_requested_tiles_and_is_deterministic() {
+        let positions = [Point::new(10, 10), Point::new(11, 10)];
+
+        let first = spawn_vault_loot(7, 5, BiomeId::Forges, &positions);
+        let second = spawn_vault_loot(7, 5, BiomeId::Forges, &positions);
+
+        assert_eq!(first, second);
+        assert_eq!(first.len(), positions.len());
+
+        for (item, position) in first.iter().zip(positions) {
+            assert_eq!(item.pos, position);
+            assert!(content::item(item.template_id).is_some());
+        }
+    }
+
+    #[test]
+    fn blocked_tiles_never_receive_regular_items() {
+        let generated = procgen::generate(7, 3);
+        let blocked = [Point::new(10, 10)];
+
+        let items = spawn_items(
+            7,
+            3,
+            BiomeId::for_floor(3),
+            &generated.map,
+            generated.player_start,
+            &blocked,
+        );
+
+        assert!(items.iter().all(|item| item.pos != blocked[0]));
     }
 }

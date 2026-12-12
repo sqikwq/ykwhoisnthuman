@@ -153,7 +153,21 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   (relaksacja do 3 tylko dla małych lochów), a start leży na kaflu otwartym
   (≥ 2 ortogonalnych sąsiadów, preferowane ≥ 3). `fallback_floor()` daje
   deterministyczny, walidowany pokój ze startem w środku i schodami w odległości
-  ≥ 5. Vaulty przeniesione do M7.
+  ≥ 5. Vaulty dokłada po procgenie `sim/vault.rs`.
+- Vaulty (`sim/vault.rs`): prefabrykaty z `content/vaults.toml` (prostokąt
+  `#`/`.`/`$`/`g`, dokładnie jeden otwór `.` w obramowaniu poza narożnikiem,
+  ≥ 1 `$`, wymiary 3..=15 × 3..=15, znane biomy; `biomes.toml` referencjonuje
+  `vaults`, a vault musi wymieniać biom z powrotem). Umieszczanie tylko od
+  piętra 2, szansa 50%, własny strumień
+  `floor_seed ^ 0x7A17_5EED_7A17_5EED`. Kandydat musi być prostokątem złożonym
+  wyłącznie z `Floor`, w granicach mapy z marginesem 1, w odległości Chebysheva
+  ≥ 3 od startu i schodów, a kafel na zewnątrz otworu musi być `Floor`.
+  Stampowanie zamienia `#` na `Wall` i zapamiętuje `$`/`g`; potem flood fill od
+  gracza (jedna komponenta, dokładnie jedne schody) — przy porażce pełny revert
+  i kolejny kandydat (maks. 24). `World::populate_floor` dokłada loot z puli
+  itemów (biom + piętro) i strażników z puli potworów biomu; kolejność: procgen
+  → vaulty → loot → itemy (bez kafli vaulta) → potwory (bez lootu/strażników/
+  itemów) → strażnicy. Jeden vault na piętro; zapis bez zmian.
 - FOV: `map::visible_tiles(map, origin, radius) -> Vec<bool>` jest czystą
   funkcją (bez mutacji mapy), używaną zarówno przez `Map::compute_fov`, jak i
   przez percepcję potworów. `compute_fov` jedynie kopiuje wynik do masek
@@ -173,9 +187,9 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
 ```
 src/main.rs        // clap + pętla gry
 src/app.rs         // stan aplikacji, klawisze, autosave, restart, raport śmierci
-src/sim/           // mapa, FOV, walka, AI, itemy, skille, statusy, biomy, procgen, rng, progression
+src/sim/           // mapa, FOV, walka, AI, itemy, skille, statusy, biomy, procgen, vaulty, rng, progression
 src/ui/            // layout, map_view, sidebar, hud, log, theme, inventory, meta
-src/content/       // dane w TOML (potwory, itemy, umiejętności/perki, ulepszenia, biomy)
+src/content/       // dane w TOML (potwory, itemy, umiejętności/perki, ulepszenia, biomy, vaulty)
 src/meta/          // profile.rs — trwały profil gracza (v2)
 src/save.rs        // zapis/odczyt JSON, migracje
 ```

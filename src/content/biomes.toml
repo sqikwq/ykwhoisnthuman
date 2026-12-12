@@ -2,7 +2,8 @@
 #
 # `monsters` is the spawn pool for floors owned by this biome. An entry is
 # eligible when `min_floor <= floor`; `weight` sets the relative chance.
-# `vaults` is reserved for the M7 vault pass and stays empty for now.
+# `vaults` lists vault ids from `vaults.toml` that may appear on this biome's
+# floors; the vault must list this biome back in its own `biomes` field.
 
 [[biome]]
 id = "crypts"
@@ -16,7 +17,7 @@ monsters = [
     { id = "ghoul", weight = 30, min_floor = 2 },
     { id = "cultist", weight = 30, min_floor = 2 },
 ]
-vaults = []
+vaults = ["crypt_ossuary"]
 
 [[biome]]
 id = "scorched"
@@ -29,7 +30,7 @@ monsters = [
     { id = "cultist", weight = 30, min_floor = 3 },
     { id = "ghoul", weight = 25, min_floor = 4 },
 ]
-vaults = []
+vaults = ["scorched_forge"]
 
 [[biome]]
 id = "forges"
@@ -42,4 +43,4 @@ monsters = [
     { id = "skeleton", weight = 35, min_floor = 5 },
     { id = "hound", weight = 25, min_floor = 6 },
 ]
-vaults = []
+vaults = ["forge_cache"]

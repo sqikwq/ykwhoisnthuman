@@ -18,4 +18,5 @@ pub mod rng;
 pub mod skills;
 pub mod spawn;
 pub mod status;
+pub mod vault;
 pub mod world;

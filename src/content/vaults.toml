@@ -1,0 +1,58 @@
+# Vault prefabs. Each vault is a small hand-authored rectangle stamped into an
+# existing floor, and only over tiles that are currently plain floor.
+#
+# Layout characters: `#` wall, `.` floor, `$` loot, `g` guard.
+# Rules enforced by validation: every row has the same length, dimensions are
+# 3..=15 by 3..=15, the border is walls except exactly one `.` opening (never in
+# a corner), and each layout contains at least one `$`.
+#
+# `biomes` lists the biomes the vault belongs to; `weight` sets the relative
+# chance inside the biome's `vaults` pool; `min_floor` is the shallowest floor
+# the vault may appear on.
+
+[[vault]]
+id = "crypt_ossuary"
+name = "Krypta ossuarium"
+biomes = ["crypts"]
+min_floor = 2
+weight = 2
+layout = [
+    "#######",
+    "#..$..#",
+    "#.....#",
+    "#..$..#",
+    "#.....#",
+    "#.....#",
+    "###.###",
+]
+
+[[vault]]
+id = "scorched_forge"
+name = "Spalona kuźnia"
+biomes = ["scorched"]
+min_floor = 3
+weight = 2
+layout = [
+    "#########",
+    "#.......#",
+    "#.$...$.#",
+    "#.......#",
+    "#.......#",
+    "####.####",
+]
+
+[[vault]]
+id = "forge_cache"
+name = "Kuźnicza skrytka"
+biomes = ["forges"]
+min_floor = 5
+weight = 2
+layout = [
+    "##########",
+    "#........#",
+    "#..g..$..#",
+    "#........#",
+    "#..$.....#",
+    "#........#",
+    "####.#####",
+]
