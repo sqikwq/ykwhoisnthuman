@@ -211,6 +211,16 @@ fn describe(event: &Event) -> (String, Style) {
             format!("{} mija.", status_name(*kind)),
             Style::new().fg(theme::MUTED),
         ),
+        Event::DoomStarted => (
+            "Zagłada nadeszła! Loch wysyła kolejne bestie.".to_owned(),
+            Style::new()
+                .fg(theme::DELTA_NEG)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Event::DoomSpawn { monster } => (
+            format!("Zagłada przyzywa: {monster}."),
+            Style::new().fg(theme::DELTA_NEG),
+        ),
     }
 }
 
@@ -371,6 +381,29 @@ mod tests {
                 "Zakładasz Topór wojenny.",
             ]
         );
+    }
+
+    #[test]
+    fn doom_events_are_rendered_as_warnings() {
+        let mut log = Log::new();
+
+        log.push_event(&Event::DoomStarted);
+        log.push_event(&Event::DoomSpawn { monster: "Ghul" });
+
+        let texts: Vec<&str> = log.lines().iter().map(|line| line.text.as_str()).collect();
+
+        assert_eq!(
+            texts,
+            vec![
+                "Zagłada nadeszła! Loch wysyła kolejne bestie.",
+                "Zagłada przyzywa: Ghul.",
+            ]
+        );
+
+        for line in log.lines() {
+            assert_eq!(line.style.fg, Some(theme::DELTA_NEG));
+        }
+        assert!(log.lines()[0].style.add_modifier.contains(Modifier::BOLD));
     }
 
     #[test]

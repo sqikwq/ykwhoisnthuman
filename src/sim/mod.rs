@@ -6,6 +6,8 @@
 pub mod action;
 pub mod ai;
 pub mod biome;
+#[cfg(test)]
+pub mod bot;
 pub mod combat;
 pub mod entity;
 pub mod event;

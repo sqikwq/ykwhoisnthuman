@@ -178,32 +178,50 @@ fn delta_line(label: &str, current: u64, previous: u64, width: usize) -> Line<'s
     )
 }
 
-/// Builds the active status rows from the live player state.
+/// Builds the doom clock row plus the active status rows from live state.
+///
+/// The doom clock always leads the tab, so the pressure is visible even when
+/// the player has no active statuses.
 fn status_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let width = usize::from(width);
+    let doom = if app.world.doom_turns > 0 {
+        let text = format!(
+            "Zagłada: {} {}",
+            app.world.doom_turns,
+            turns_label(app.world.doom_turns)
+        );
+        Line::styled(fit_text(&text, width), theme::muted())
+    } else {
+        Line::styled(fit_text("Zagłada nadeszła", width), theme::delta(false))
+    };
     let statuses = &app.world.player.statuses;
 
     if statuses.is_empty() {
-        return vec![Line::styled("(brak)", theme::muted())];
+        return vec![
+            doom,
+            Line::styled(fit_text("(brak)", width), theme::muted()),
+        ];
     }
 
-    statuses
-        .iter()
-        .map(|status| {
-            let text = format!(
-                "{} ({} {})",
-                status_name(status.kind),
-                status.remaining,
-                turns_label(status.remaining)
-            );
-            let style = if status.kind == StatusKind::Strength {
-                theme::delta(true)
-            } else {
-                theme::delta(false)
-            };
+    let mut lines = vec![doom];
 
-            Line::styled(fit_text(&text, usize::from(width)), style)
-        })
-        .collect()
+    lines.extend(statuses.iter().map(|status| {
+        let text = format!(
+            "{} ({} {})",
+            status_name(status.kind),
+            status.remaining,
+            turns_label(status.remaining)
+        );
+        let style = if status.kind == StatusKind::Strength {
+            theme::delta(true)
+        } else {
+            theme::delta(false)
+        };
+
+        Line::styled(fit_text(&text, width), style)
+    }));
+
+    lines
 }
 
 /// Splits `percent` of `width` cells into filled and empty runs.
@@ -330,6 +348,25 @@ mod tests {
         let text = draw(120, 40, &app);
 
         assert!(text.contains("(brak)"), "buffer was: {text:?}");
+    }
+
+    #[test]
+    fn statuses_tab_leads_with_the_doom_clock() {
+        let mut app = App::new(42, false);
+        app.tab = SidebarTab::Statuses;
+
+        let text = draw(120, 40, &app);
+
+        assert!(text.contains("Zagłada: 280 tur"), "buffer was: {text:?}");
+        assert!(text.contains("(brak)"), "buffer was: {text:?}");
+
+        app.world.doom_turns = 1;
+        let text = draw(120, 40, &app);
+        assert!(text.contains("Zagłada: 1 tura"), "buffer was: {text:?}");
+
+        app.world.doom_turns = 0;
+        let text = draw(120, 40, &app);
+        assert!(text.contains("Zagłada nadeszła"), "buffer was: {text:?}");
     }
 
     #[test]

@@ -7,7 +7,7 @@ Terminalowy roguelike (Rust + ratatui + crossterm, setting: mroczne fantasy / lo
 > Nie usuwaj ukończonych pozycji — roadmapa jest też historią projektu.
 > Zaktualizuj też pole **Aktualny etap**.
 
-**Aktualny etap:** M7 — Zawartość i balans
+**Aktualny etap:** M8 — Polish i wydanie
 
 ---
 
@@ -81,14 +81,14 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 
 **Kryterium akceptacji:** po śmierci i restarcie panel pokazuje poprawne delty, a postępy są zachowane.
 
-## M7 — Zawartość i balans (w toku, od 2026-12-11)
+## M7 — Zawartość i balans (2026-12-12)
 - [x] 3 biomy: Zalane Krypty, Zgliszcza, Kuźnie (2026-12-11)
 - [x] Bossy piętrowe, minibossy (2026-12-12)
 - [x] Bestiariusz uczący słabości (2026-12-12)
 - [x] Mutacje/klątwy z tradeoffem (2026-12-12)
-- [ ] Zegar zagłady na piętrze
+- [x] Zegar zagłady na piętrze (2026-12-12)
 - [x] Vaulty z zawartością (prefabrykaty + loot) (2026-12-12)
-- [ ] Sweep symulacji na 1000 seedów (win rate, długość prób)
+- [x] Sweep symulacji na 1000 seedów (win rate, długość prób) (2026-12-12)
 
 **Kryterium akceptacji:** brak przegenerowanych/nieprzechodnich lochów, krzywa trudności rośnie z głębokością.
 
@@ -129,3 +129,4 @@ Cel: dokładny podział ekranu zgodny z projektem, odporny na resize.
 | 2026-12-11 | M7 (1/4) | Biomy: `sim/biome.rs` (`BiomeId` + `for_floor` 1–2 Krypty, 3–4 Zgliszcza, 5–6 Kuźnie, cykl 6 pięter), `content/biomes.toml` (palety `crypt/scorch/forge`, pule potworów z wagami i `min_floor`, puste `vaults`), walidacja `BIOME_COLORS`/potworów/wag, nowe gatunki `hound` i `golem`, itemy `ember_charm` (Kuźnie) i `bog_ring` (Krypty) z filtrem `biomes`, spawn potworów i itemów per biom (piętro 1 nadal tylko szczur/szkielet), palety kafli i tytuł `Piętro N — Biom` w mapie, sweep 1000 seedów × piętra 1–6; 271 testów. |
 | 2026-12-12 | M7 (2/4) | Vaulty: `src/content/vaults.toml` (3 prefabrykaty `crypt_ossuary`/`scorched_forge`/`forge_cache`; prostokąt `#`/`.`/`$`/`g`, obramowanie z jednym otworem, ≥1 loot) z walidacją `LazyLock` i referencjami w `biomes.toml` (`vaults = [...]` + zgodność dwukierunkowa), `sim/vault.rs` (własny strumień `floor_seed ^ 0x7A17_5EED_7A17_5EED`, tylko od piętra 2, 50%, kandydaci wyłącznie na `Floor` z marginesem, start/schody ≥ 3, otwór łączy się z podłogą, stampowanie `#`→`Wall`, flood fill + revert przy zerwanej spójności, maks. 24 próby), integracja `World::populate_floor` (kolejność: procgen → vaulty → loot → itemy → potwory → strażnicy), loot z puli itemów i strażnicy z puli potworów, deterministyczne testy i sweep 1000 seedów × piętra 1–6; 294 testy. |
 | 2026-12-12 | M7 (3/4) | Bossy, bestiariusz i przeklęte przedmioty: `MonsterTemplate` z `boss`/`miniboss`/`weakness`/`weakness_hint` (stała `WEAKNESSES`: fire/silver/holy/frost/acid) i nowe szablony `crypt_lich`/`ash_wyrm`/`forge_titan` (bossy) oraz `hound_alpha`/`skeleton_captain` (minibossy) z kolorami `lich`/`wyrm`/`titan`; `biomes.toml` z `boss` + `minibosses` i walidacją dwukierunkową (boss/miniboss nie w pulach, unikalne bossy); spawn elit w `World::populate_floor` z własnego strumienia `floor_seed ^ 0xB055_5EED_B055_5EED` (boss co 3 piętra z rotacji rosteru — cykl biomów nigdy nie trafia Krypt na wielokrotność 3, miniboss 15% od piętra 2, dystans 12/10 z relaksem do 8), bez przesuwania zwykłych pul i strażników; profil v3 z `seen_monsters`, `record_kill`/`monster_kills`, próg `WEAKNESS_KILLS = 3`, `Event::MonsterKilled { id }` i atomowy zapis profilu po zabójstwie; overlay bestiariusza `v` (`src/ui/bestiary.rs`, `??? (nie spotkany)` → `słabość: ?` → pełna nazwa PL + hint, przewijanie, 100×30/120×40); przeklęte itemy `cursed_blade`/`ash_armor`/`greed_ring` z walidacją `cursed` ⇔ ujemna + dodatnia statystyka, oznaczenie `!`/`(przeklęty)` w HUD, overlayu i logu (`ItemEquipped { cursed }`); sweep 1000 seedów × piętra 1–9; 335 testów. |
+| 2026-12-12 | M7 (4/4) | Zegar zagłady i sweep balansu: `World` z `doom_turns`/`doom_started`/`doom_rng`, `doom_for_floor(floor) = 240 + floor × 40`, tik w `step` po statusach i przed AI (pomijany w turze zejścia), `Event::DoomStarted` raz i `Event::DoomSpawn { monster }` co `DOOM_SPAWN_INTERVAL = 25` tur z ważonej puli biomu (bez elit) na wolnym `Floor` w odległości ≥ 10 (relaks 6), pozycja i gatunek z serializowanego `doom_rng` (`floor_seed ^ 0xD00D_5EED_D00D_5EED`); save v3 (`doom_turns`/`doom_rng`/`doom_started`, `migrate` `1 | 2 => 3`, `3 => {}`, reszta `Err`, testy v1/v2/v3/v4, ciągłość strumienia po `load`); UI: pierwsza linia zakładki Statusy `Zagłada: N tur` / `Zagłada nadeszła`, log tłumaczy oba eventy jako ostrzeżenia; `src/sim/bot.rs` (`#[cfg(test)]`) — deterministyczny bot A* do schodów z atakiem sąsiadów, limity 2000 tur/piętro i 30000 tur/run, `#[ignore] balance_sweep_thousand_seeds` (win rate 8,9%, średnio piętro 5,84, 319 tur) i smoke 100 seedów z determinizmem; 349 testów (+1 ignorowany). |

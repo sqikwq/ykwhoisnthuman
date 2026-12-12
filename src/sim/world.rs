@@ -63,6 +63,18 @@ const ELITE_MIN_FLOOR: u32 = 2;
 const MINIBOSS_CHANCE_PERCENT: u8 = 15;
 /// Preferred miniboss clearance from the player start.
 const MINIBOSS_MIN_DISTANCE: i32 = 10;
+/// Base number of turns a floor allows before the doom clock runs out.
+const DOOM_BASE_TURNS: u32 = 240;
+/// Extra doom turns granted by each floor beyond the first.
+const DOOM_TURNS_PER_FLOOR: u32 = 40;
+/// Turns between extra monsters once the doom clock has run out.
+const DOOM_SPAWN_INTERVAL: u32 = 25;
+/// Preferred doom-spawn clearance from the player.
+const DOOM_SPAWN_MIN_DISTANCE: i32 = 10;
+/// Relaxed doom-spawn clearance on tiny maps.
+const DOOM_SPAWN_RELAXED_DISTANCE: i32 = 6;
+/// Salt for the independent doom RNG stream.
+const DOOM_SEED_SALT: u64 = 0xD00D_5EED_D00D_5EED;
 
 /// Player state on the current floor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,10 +180,36 @@ pub struct World {
     pub skills: Skills,
     /// Whether the run is still going.
     pub state: GameState,
+    /// Turns left on the current floor's doom clock.
+    ///
+    /// It counts down once per turn that consumes time and stops at zero. A
+    /// value above zero means the floor still grants that many turns of calm.
+    pub doom_turns: u32,
+    /// Whether the doom clock has already run out on the current floor.
+    pub doom_started: bool,
+    /// Doom-only RNG stream, independent of procgen, spawns, and combat.
+    pub(crate) doom_rng: GameRng,
     /// Combat-only RNG stream, independent of procgen and spawns.
     pub(crate) combat_rng: GameRng,
     /// Reusable FOV buffer for monster perception, sized to the map.
     pub(crate) visibility_scratch: Vec<bool>,
+}
+
+/// Number of turns `floor` grants before the doom clock runs out.
+///
+/// The pressure grows with depth: floor one gets [`DOOM_BASE_TURNS`], and every
+/// floor beyond it adds [`DOOM_TURNS_PER_FLOOR`]. The value is saturated so a
+/// corrupted save can never overflow it.
+pub fn doom_for_floor(floor: u32) -> u32 {
+    DOOM_BASE_TURNS.saturating_add(floor.saturating_mul(DOOM_TURNS_PER_FLOOR))
+}
+
+/// Builds the independent doom RNG stream for `floor`.
+///
+/// Doom spawns use their own stream, salted away from procgen, loot, monsters,
+/// elites, and combat, so no other system shifts where doom monsters appear.
+pub fn doom_rng_for(seed: u64, floor: u32) -> GameRng {
+    GameRng::new(procgen::floor_seed(seed, floor) ^ DOOM_SEED_SALT)
 }
 
 impl World {
@@ -236,6 +274,9 @@ impl World {
             xp: 0,
             skills: Skills::new(),
             state: GameState::Playing,
+            doom_turns: doom_for_floor(1),
+            doom_started: false,
+            doom_rng: doom_rng_for(seed, 1),
             combat_rng: GameRng::new(seed ^ COMBAT_SEED_SALT),
             visibility_scratch,
         };
@@ -255,7 +296,10 @@ impl World {
     /// 6. statuses that were already active *before* the action tick (a status
     ///    applied this turn waits until the next turn);
     /// 7. a death from a status ends the turn without any monster AI;
-    /// 8. every monster takes one AI action, which may kill the player.
+    /// 8. the doom clock ticks down (except on the arrival turn of a descent);
+    ///    once it has run out it announces itself once and then keeps summoning
+    ///    monsters;
+    /// 9. every monster takes one AI action, which may kill the player.
     pub fn step(&mut self, action: Action) -> Vec<Event> {
         let mut events = Vec::new();
 
@@ -275,6 +319,7 @@ impl World {
         let mut turn_used = false;
         let mut made_noise = false;
         let mut moved = false;
+        let mut descended = false;
 
         match action {
             Action::Move { dx, dy } => {
@@ -301,6 +346,7 @@ impl World {
                     events.push(Event::Descended { floor: next_floor });
                     turn_used = true;
                     made_noise = true;
+                    descended = true;
                 }
             }
             Action::Pickup => turn_used = self.pickup(&mut events),
@@ -334,9 +380,69 @@ impl World {
             return events;
         }
 
+        // Descending starts the new floor's clock at full: the arrival turn
+        // itself is free, like a status applied on the same turn.
+        if !descended {
+            self.advance_doom(&mut events);
+        }
+
         self.run_ai(made_noise, &mut events);
 
         events
+    }
+
+    /// Ticks the doom clock and summons extra monsters once it has run out.
+    ///
+    /// [`Event::DoomStarted`] is emitted exactly once per floor, on the turn the
+    /// counter reaches zero. From then on a monster joins the floor every
+    /// [`DOOM_SPAWN_INTERVAL`] turns. Spawn turns are tied to absolute turn
+    /// multiples, so no extra counter has to live in the save: reloading mid-run
+    /// keeps the same cadence.
+    fn advance_doom(&mut self, events: &mut Vec<Event>) {
+        if self.doom_turns > 0 {
+            self.doom_turns = self.doom_turns.saturating_sub(1);
+
+            if self.doom_turns == 0 && !self.doom_started {
+                self.doom_started = true;
+                events.push(Event::DoomStarted);
+            }
+        }
+
+        if !self.doom_started || self.turn % u64::from(DOOM_SPAWN_INTERVAL) != 0 {
+            return;
+        }
+
+        self.spawn_doom_monster(events);
+    }
+
+    /// Adds one extra monster from the biome pool for the doom clock.
+    ///
+    /// The position comes from the dedicated [`World::doom_rng`] stream and must
+    /// be plain floor: never the player, the stairs, an item, or another
+    /// monster. Monsters spawned this way are ordinary biome species, so bosses
+    /// and minibosses never appear here.
+    fn spawn_doom_monster(&mut self, events: &mut Vec<Event>) {
+        let player = self.player.pos;
+        let floor = self.floor;
+        let biome = self.biome();
+        let mut occupied: Vec<Point> = self.monsters.iter().map(|monster| monster.pos).collect();
+        occupied.extend(self.ground.iter().map(|item| item.pos));
+
+        let Some(pos) = pick_doom_tile(
+            &mut self.doom_rng,
+            &self.map,
+            player,
+            &occupied,
+            DOOM_SPAWN_MIN_DISTANCE,
+        ) else {
+            return;
+        };
+
+        let template = pick_template(&mut self.doom_rng, floor, biome);
+        self.monsters.push(Monster::new(template, pos));
+        events.push(Event::DoomSpawn {
+            monster: template.name.as_str(),
+        });
     }
 
     /// Awards skill experience for the action that just resolved.
@@ -728,6 +834,9 @@ impl World {
         self.player.pos = generated.player_start;
         self.monsters = monsters;
         self.ground = ground;
+        self.doom_turns = doom_for_floor(floor);
+        self.doom_started = false;
+        self.doom_rng = doom_rng_for(self.seed, floor);
         self.visibility_scratch.resize(
             usize::from(generated.map.width()) * usize::from(generated.map.height()),
             false,
@@ -1050,6 +1159,53 @@ fn pick_elite_tile(
     Some(pool[index])
 }
 
+/// Picks a free floor tile for a doom spawn, preferring `min_distance` away.
+///
+/// Tiny maps relax the clearance to [`DOOM_SPAWN_RELAXED_DISTANCE`]; a floor
+/// without any tile that far from the player receives no doom spawn this turn.
+fn pick_doom_tile(
+    rng: &mut GameRng,
+    map: &Map,
+    player: Point,
+    occupied: &[Point],
+    min_distance: i32,
+) -> Option<Point> {
+    let mut preferred = Vec::new();
+    let mut relaxed = Vec::new();
+
+    for y in 0..i32::from(map.height()) {
+        for x in 0..i32::from(map.width()) {
+            let point = Point::new(x, y);
+
+            // Plain floor already excludes the stairs and vault walls.
+            if map.get(point) != Some(Tile::Floor) || point == player || occupied.contains(&point) {
+                continue;
+            }
+
+            let distance = point.chebyshev(player);
+
+            if distance >= min_distance {
+                preferred.push(point);
+            } else if distance >= DOOM_SPAWN_RELAXED_DISTANCE {
+                relaxed.push(point);
+            }
+        }
+    }
+
+    let pool = if preferred.is_empty() {
+        relaxed
+    } else {
+        preferred
+    };
+
+    if pool.is_empty() {
+        return None;
+    }
+
+    let index = rng.range(0, pool.len() as i32) as usize;
+    Some(pool[index])
+}
+
 /// Builds the monsters for `floor` from an independent spawn RNG stream.
 ///
 /// Tiles in `blocked` (ground items) are skipped so loot and monsters never
@@ -1258,6 +1414,9 @@ mod tests {
             xp: 0,
             skills: Skills::new(),
             state: GameState::Playing,
+            doom_turns: doom_for_floor(1),
+            doom_started: false,
+            doom_rng: doom_rng_for(42, 1),
             combat_rng: GameRng::new(42),
             visibility_scratch,
         }
@@ -1575,6 +1734,205 @@ mod tests {
         assert_eq!(world.player.hp, PLAYER_MAX_HP);
         assert_eq!(world.map.get(world.player.pos), Some(Tile::Floor));
         assert!(world.map.is_visible(world.player.pos));
+    }
+
+    #[test]
+    fn doom_clock_grows_with_depth() {
+        assert_eq!(doom_for_floor(1), 280);
+        assert_eq!(doom_for_floor(2), 320);
+        assert!(doom_for_floor(10) > doom_for_floor(1));
+    }
+
+    #[test]
+    fn doom_clock_counts_down_and_announces_once() {
+        let mut world = room_world(Point::new(2, 2), Tile::Floor);
+        world.doom_turns = 2;
+        world.doom_started = false;
+
+        let first = world.step(Action::Wait);
+        assert_eq!(world.doom_turns, 1);
+        assert!(!world.doom_started);
+        assert!(!first.contains(&Event::DoomStarted));
+
+        let second = world.step(Action::Wait);
+        assert_eq!(world.doom_turns, 0);
+        assert!(world.doom_started);
+        assert_eq!(
+            second
+                .iter()
+                .filter(|event| **event == Event::DoomStarted)
+                .count(),
+            1,
+            "the doom must be announced exactly once: {second:?}"
+        );
+
+        let third = world.step(Action::Wait);
+        assert!(
+            !third.contains(&Event::DoomStarted),
+            "the doom must not be announced twice: {third:?}"
+        );
+    }
+
+    #[test]
+    fn doom_spawns_a_monster_every_interval_after_the_clock_runs_out() {
+        let mut world = world_from_map(open_map(40), Point::new(2, 2));
+        world.turn = 24;
+        world.doom_turns = 1;
+        world.doom_started = false;
+
+        let events = world.step(Action::Wait);
+
+        assert_eq!(world.turn, 25);
+        assert_eq!(world.doom_turns, 0);
+        assert!(world.doom_started);
+        assert!(events.contains(&Event::DoomStarted));
+
+        let spawned = events
+            .iter()
+            .find_map(|event| match event {
+                Event::DoomSpawn { monster } => Some(*monster),
+                _ => None,
+            })
+            .expect("the doom clock must summon a monster");
+
+        assert_eq!(world.monsters.len(), 1);
+        assert_eq!(world.monsters[0].name(), spawned);
+        assert!(!world.monsters[0].template.boss);
+        assert!(!world.monsters[0].template.miniboss);
+        assert_eq!(world.map.get(world.monsters[0].pos), Some(Tile::Floor));
+        assert!(
+            world.monsters[0].pos.chebyshev(world.player.pos) >= DOOM_SPAWN_MIN_DISTANCE,
+            "doom spawn was only {} away",
+            world.monsters[0].pos.chebyshev(world.player.pos)
+        );
+
+        // Off-interval turns add nothing.
+        let quiet = world.step(Action::Wait);
+        assert_eq!(world.turn, 26);
+        assert!(
+            !quiet
+                .iter()
+                .any(|event| matches!(event, Event::DoomSpawn { .. }))
+        );
+        assert_eq!(world.monsters.len(), 1);
+
+        // The next interval brings another one.
+        for _ in 0..24 {
+            world.step(Action::Wait);
+        }
+
+        assert_eq!(world.turn, 50);
+        assert_eq!(world.monsters.len(), 2);
+    }
+
+    #[test]
+    fn doom_spawns_avoid_occupied_tiles_and_keep_clearance() {
+        let map = open_map(30);
+        let player = Point::new(2, 2);
+        let occupied = [Point::new(12, 2), Point::new(2, 12)];
+
+        let first = pick_doom_tile(
+            &mut GameRng::new(1),
+            &map,
+            player,
+            &occupied,
+            DOOM_SPAWN_MIN_DISTANCE,
+        )
+        .expect("a free tile far enough away exists");
+        let second = pick_doom_tile(
+            &mut GameRng::new(1),
+            &map,
+            player,
+            &occupied,
+            DOOM_SPAWN_MIN_DISTANCE,
+        )
+        .expect("a free tile far enough away exists");
+
+        assert_eq!(first, second, "doom placement must be deterministic");
+        assert_eq!(map.get(first), Some(Tile::Floor));
+        assert_ne!(first, player);
+        assert!(!occupied.contains(&first));
+        assert!(first.chebyshev(player) >= DOOM_SPAWN_MIN_DISTANCE);
+
+        // A tiny map relaxes the clearance instead of giving up entirely.
+        let tiny = open_map(12);
+        let relaxed = pick_doom_tile(
+            &mut GameRng::new(3),
+            &tiny,
+            Point::new(1, 1),
+            &[],
+            DOOM_SPAWN_MIN_DISTANCE,
+        )
+        .expect("a relaxed tile exists");
+
+        assert!(relaxed.chebyshev(Point::new(1, 1)) >= DOOM_SPAWN_RELAXED_DISTANCE);
+        assert!(relaxed.chebyshev(Point::new(1, 1)) < DOOM_SPAWN_MIN_DISTANCE);
+    }
+
+    #[test]
+    fn doom_spawns_are_deterministic_per_seed() {
+        let build = || {
+            let mut world = World::new(11);
+            world.turn = 24;
+            world.doom_turns = 1;
+            world.doom_started = false;
+            world
+        };
+        let mut first = build();
+        let mut second = build();
+
+        for _ in 0..30 {
+            assert_eq!(first.step(Action::Wait), second.step(Action::Wait));
+        }
+
+        let first_positions: Vec<Point> =
+            first.monsters.iter().map(|monster| monster.pos).collect();
+        let second_positions: Vec<Point> =
+            second.monsters.iter().map(|monster| monster.pos).collect();
+
+        assert_eq!(first_positions, second_positions);
+        assert!(first_positions.len() > spawn_spec(1));
+    }
+
+    #[test]
+    fn free_actions_and_dead_players_do_not_tick_the_doom_clock() {
+        let mut world = room_world(Point::new(2, 2), Tile::Floor);
+        world.player.inventory.push(InvItem {
+            template_id: "potion_healing",
+        });
+        let before = world.doom_turns;
+
+        let events = world.step(Action::Drop(0));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::ItemDropped { .. }))
+        );
+        assert_eq!(
+            world.doom_turns, before,
+            "a free action must not tick the doom"
+        );
+
+        world.state = GameState::Dead {
+            cause: Cause::Monster("Ghul"),
+        };
+        let events = world.step(Action::Wait);
+
+        assert!(events.is_empty());
+        assert_eq!(world.doom_turns, before);
+    }
+
+    #[test]
+    fn descending_resets_the_doom_clock() {
+        let mut world = room_world(Point::new(2, 2), Tile::StairsDown);
+        world.doom_turns = 5;
+        world.doom_started = true;
+
+        assert!(world.descend());
+
+        assert_eq!(world.floor, 2);
+        assert_eq!(world.doom_turns, doom_for_floor(2));
+        assert!(!world.doom_started);
     }
 
     #[test]

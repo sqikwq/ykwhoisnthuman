@@ -8,12 +8,11 @@
 `ykwhoisnthuman` to terminalowy roguelike (mroczne fantasy / loch) w Rust edition 2024,
 renderowany przez `ratatui` + `crossterm`, z danymi gry w TOML. Symulacja (`src/sim/`)
 jest deterministyczna (seed + `ChaCha8Rng`), niezależna od UI i testowalna headless.
-Ukończone są etapy M0–M6: szkielet, layout Preset A, mapa/FOV/kamera, walka/AI,
-przedmioty/ekwipunek z zapisem JSON i trwałym profilem, skille, perki i statusy
-oraz meta-progresja z raportem próby. Trwa etap **M7 — zawartość i balans**:
-wdrożono biomy (1/4), vaulty z lootem i strażnikami (2/4) oraz bossy/minibossy,
-bestiariusz i przeklęte przedmioty (3/4). Pozostaje M7 (4/4): zegar zagłady
-i sweep balansu. Od tego miejsca zaczynaj pracę.
+Ukończone są etapy M0–M7: szkielet, layout Preset A, mapa/FOV/kamera, walka/AI,
+przedmioty/ekwipunek z zapisem JSON i trwałym profilem, skille, perki i statusy,
+meta-progresja z raportem próby oraz zawartość i balans (biomy, vaulty,
+bossy/minibossy, bestiariusz, klątwy, zegar zagłady, bot i sweep 1000 seedów).
+Następny etap to **M8 — polish i wydanie**. Od tego miejsca zaczynaj pracę.
 
 ## 2. Stan na dziś
 
@@ -21,10 +20,10 @@ i sweep balansu. Od tego miejsca zaczynaj pracę.
 |---|---|
 | Data | 2026-12-12 |
 | Branch | `laptop` |
-| Ostatni commit | `8bd507a` (baza przed M7 3/4) |
-| Etapy ukończone | M0, M1, M2, M3, M4, M5, M6 |
-| Następny etap | M7 — Zawartość i balans (biomy 1/4, vaulty 2/4, bossy/bestiariusz/klątwy 3/4 gotowe) |
-| Testy | **335 passed**, 0 failed |
+| Ostatni commit | M7 (4/4) — zegar zagłady, sweep balansu, domknięcie M7 |
+| Etapy ukończone | M0, M1, M2, M3, M4, M5, M6, M7 |
+| Następny etap | M8 — Polish i wydanie |
+| Testy | **349 passed**, 0 failed (+1 `#[ignore]` sweep) |
 | CI | zielone: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build`, `cargo test` |
 | Toolchain | Rust **1.88.0** (`rust-toolchain.toml`, komponenty `rustfmt`, `clippy`) |
 
@@ -33,7 +32,7 @@ i sweep balansu. Od tego miejsca zaczynaj pracę.
 1. Przeczytaj `AGENTS.md`, potem ten plik, potem `roadmap.md` (w tej kolejności).
 2. Uruchom bramkę i upewnij się, że baza jest zielona:
    `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`.
-3. Otwórz sekcję 10 (plan M7) i zacznij od zawartości/biomów.
+3. Otwórz sekcję 10 (plan M8) i zacznij od polishu i wydania.
 
 ## 4. Uruchamianie
 
@@ -54,13 +53,15 @@ Katalog zapisu (`SaveManager::default_dir` → `resolve_dir`):
 4. `$HOME/.local/share` → `$HOME/.local/share/ykwhoisnthuman`,
 5. ostateczny fallback: bieżący katalog `.` (bez podkatalogu).
 
-W tym katalogu leżą `save.json` (żywa próba, JSON v2) i `profile.json` (trwały profil v3).
+W tym katalogu leżą `save.json` (żywa próba, JSON v3) i `profile.json` (trwały profil v3).
 Uszkodzony `save.json` trafia do `save.corrupt-{timestamp}.json`, a uszkodzony
 `profile.json` do `profile.corrupt-{timestamp}.json`; w obu przypadkach `load`
 zwraca błąd, a `App` loguje ostrzeżenie i startuje dalej (profil: domyślny).
-Zapisy v1 (bez umiejętności/statusów) migrują przy wczytaniu do v2 z domyślnymi
-wartościami; profil v0/v1/v2 migruje do v3 z domyślnymi rekordami, insightami,
-bestiariuszem i ulepszeniami, a profil o wersji przyszłej (> 3) jest odrzucany.
+Zapisy v1 (bez umiejętności/statusów) i v2 (bez zegara zagłady) migrują przy
+wczytaniu do v3 (v2 dostaje pełny `doom_for_floor(floor)` i strumień
+`doom_rng_for(seed, floor)`); profil v0/v1/v2 migruje do v3 z domyślnymi
+rekordami, insightami, bestiariuszem i ulepszeniami, a profil o wersji
+przyszłej (> 3) jest odrzucany.
 
 ## 5. Sterowanie (stan faktyczny w `src/app.rs`)
 
@@ -78,6 +79,9 @@ bestiariuszem i ulepszeniami, a profil o wersji przyszłej (> 3) jest odrzucany.
 | `1` / `2` / `3` | bezpośredni wybór zakładki (Skille / Postęp / Statusy) |
 | `F1` | przełącznik overlaya debug |
 | `q` / `Esc` | wyjście z gry |
+
+Zegar zagłady nie ma osobnego klawisza: jego stan widać w zakładce **Statusy**
+(`Zagłada: N tur` / `Zagłada nadeszła`), a zdarzenia trafiają do logu.
 
 Overlay ekwipunku (`i`): `j`/`k` lub strzałki wybierają wiersz (clamp), `e`/`Enter`
 używa mikstury/zwoju albo zakłada sprzęt, `d` wyrzuca, `b`/`p`/`a`/`r` zdejmują
@@ -116,7 +120,8 @@ src/content/skills.toml   // 5 umiejętności + po jednym perku
 src/content/upgrades.toml // 3 ulepszenia meta: witalność, potęga, ochrona
 src/sim/mod.rs       // deklaracje modułów
 src/sim/biome.rs     // BiomeId + mapowanie pięter na biomy (cykl 6 pięter)
-src/sim/world.rs     // World, Player, GameState/Cause, World::step/ new_with, spawn (w tym elity), disguise (ŹRÓDŁO PRAWDY mutacji)
+src/sim/world.rs     // World, Player, GameState/Cause, World::step/ new_with, spawn (w tym elity), disguise, zegar zagłady (ŹRÓDŁO PRAWDY mutacji)
+src/sim/bot.rs       // deterministyczny bot headless + sweep balansu (tylko #[cfg(test)])
 src/sim/progression.rs // Bonuses (max_hp/attack/defense) z profilu
 src/sim/action.rs    // Action: Move/Wait/Descend/Pickup/Use/Equip/Drop/Unequip
 src/sim/event.rs     // Event: dane bez tekstu UI
@@ -166,8 +171,9 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
   `floor_seed ^ 0x10A7_5EED_10A7_5EED`, strażnicy vaultów
   `floor_seed ^ 0x6A17_5EED_6A17_5EED`, vaulty
   `floor_seed ^ 0x7A17_5EED_7A17_5EED`, bossy/minibossy
-  `floor_seed ^ 0xB055_5EED_B055_5EED`, disguise `seed ^ 0xD15C_0D15_C0DE_5EED`;
-  stan RNG jest w save, więc losowość jest ciągła po wznowieniu.
+  `floor_seed ^ 0xB055_5EED_B055_5EED`, disguise `seed ^ 0xD15C_0D15_C0DE_5EED`,
+  zagłada `floor_seed ^ 0xD00D_5EED_D00D_5EED`;
+  stan RNG (walka i zagłada) jest w save, więc losowość jest ciągła po wznowieniu.
 - **Procgen:** nieparzyste piętra BSP, parzyste cellular automata; łączenie komponentów
   L-korytarzami i walidacja (flood fill od gracza, jedna `StairsDown`, min. 25% podłogi,
   maks. 5 prób). Start–schody ≥ 5 (relaksacja do 3), start na otwartym kaflu,
@@ -221,14 +227,32 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
   biomu pierwszego piętra bossa), bo cykl biomów co 2 piętra nigdy nie trafia
   Krypt na wielokrotność 3 — bez rotacji `crypt_lich` byłby nieosiągalny.
   `VaultPlacement.tiles` blokuje cały prostokąt vaulta. Bossy nie uciekają.
+- **Zegar zagłady:** `World::doom_turns` startuje z `doom_for_floor(floor)`
+  (240 + floor × 40) w `new_with` i `load_floor`; `doom_started` i `doom_rng`
+  (strumień `floor_seed ^ 0xD00D_5EED_D00D_5EED`) są w zapisie v3. `step` tikuje
+  licznik po XP i statusach, przed AI (pomijając turę zejścia), więc darmowe
+  akcje i śmierć go nie ruszają. Po dojściu do 0 leci raz `Event::DoomStarted`,
+  a co `DOOM_SPAWN_INTERVAL = 25` tur `Event::DoomSpawn { monster }` i nowy
+  potwór z ważonej puli biomu (bez bossów/minibossów) na wolnym `Floor`,
+  w odległości Chebysheva ≥ 10 (relaks 6), nie na graczu/schodach/itemach/
+  potworach. Kadencja używa bezwzględnego `turn % 25`, więc nie potrzeba
+  dodatkowego licznika w zapisie; pozycję i gatunek losuje `doom_rng`.
+- **Sweep balansu:** `src/sim/bot.rs` (tylko `#[cfg(test)]`) prowadzi
+  deterministycznego bota: atakuje sąsiadujące potwory, inaczej idzie A* do
+  schodów (omija ściany i potwory, z awaryjnym planem po potworze blokującym
+  korytarz) i schodzi. Limity: 2000 tur/piętro, 30000 tur/run. Test
+  `#[ignore] balance_sweep_thousand_seeds` wypisuje win rate, średnie piętro/tury
+  i rozkład przyczyn śmierci; `balance_sweep_smoke` (100 seedów) pilnuje limitów,
+  determinizmu i braku panik.
 - **Umiejętności i statusy:** XP/poziomy w `sim/skills.rs` (kumulatywne, 40/poziom),
   statusy w `sim/status.rs`; `Player::attack_total()` dolicza bonus Siły.
   Perki są informacyjne i wyświetlane w sidebarze po osiągnięciu poziomu.
-- **Save JSON v2:** DTO trzymają owned stringi (`&'static str` w symulacji);
+- **Save JSON v3:** DTO trzymają owned stringi (`&'static str` w symulacji);
   `visible` nie jest zapisywane (FOV liczone od nowa), zapis atomowy
   (tmp → rename). Zapis tylko żywej próby; śmierć kasuje `save.json`, zostawia
-  `profile.json`. Jawna migracja `save::migrate` (`1 => 2`, `2 => {}`, reszta
-  `Err`) uzupełnia brakujące umiejętności/statusy i odrzuca v3.
+  `profile.json`. Jawna migracja `save::migrate` (`1 | 2 => 3`, `3 => {}`, reszta
+  `Err`) uzupełnia brakujące umiejętności/statusy oraz pełny zegar zagłady
+  (`doom_turns`, `doom_started`, `doom_rng`) i odrzuca v4.
 - **Meta-progresja:** `profile.json` v3 trzyma `known_items`, `seen_monsters`
   (zabójstwa per gatunek — bestiariusz), `runs`, `best_depth`,
   `best_kills`, `total_kills`, `insights`, `upgrades` i `last_run`
@@ -250,7 +274,7 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - **Layout Preset A:** sidebar `clamp(W/5, 22, 30)`, HUD `clamp(H/6, 5, 8)`, mapa
   reszta, minimum 100×30; HUD 44/28/28 (bohater/ekwipunek/log), HP z `max_hp_total()`.
 
-## 8. Co dokładnie działa (M0–M6 oraz M7 w toku)
+## 8. Co dokładnie działa (M0–M7)
 
 - [x] TUI: panic-safe terminal, layout Preset A (resize, min. 100×30), sidebar z 3 zakładkami, overlay debug `F1`.
 - [x] Loch: determinizm z seeda, procgen BSP/CA, walidacja (1000 seedów × piętra 1–3), FOV, mgła wojny, kamera.
@@ -262,6 +286,8 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - [x] Elity M7 (3/4): `boss`/`miniboss`/`weakness`/`weakness_hint` w `MonsterTemplate`, 3 bossy + 2 minibossy, `biomes.toml` z `boss`/`minibosses`, spawn elit z własnego strumienia (co 3 piętra + 15% od piętra 2), dystans 12/10 z relaksem 8, sweep 1000 seedów × piętra 1–9.
 - [x] Bestiariusz M7 (3/4): profil v3 z `seen_monsters`, `record_kill`/`monster_kills`, `WEAKNESS_KILLS = 3`, `MonsterKilled { id }`, atomowy zapis profilu; overlay `v` z `???`/`?`/pełną słabością i hintem, render 100×30/120×40.
 - [x] Klątwy M7 (3/4): `cursed_blade`/`ash_armor`/`greed_ring` z walidacją `cursed` ⇔ ujemna + dodatnia statystyka, `ItemEquipped { cursed }`, oznaczenia `!`/`(przeklęty)` w HUD, overlayu i logu, roundtrip zapisu.
+- [x] Zegar zagłady M7 (4/4): `doom_turns` = 240 + floor × 40, `doom_started`, serializowany `doom_rng`, tik w `step` przed AI (poza turą zejścia), `DoomStarted` raz i `DoomSpawn` co 25 tur z puli biomu, save v3 z migracją v1/v2→v3, linia `Zagłada: …` w Statusach, ostrzeżenia w logu.
+- [x] Sweep M7 (4/4): `sim/bot.rs` (`#[cfg(test)]`) z A* do schodów i atakiem sąsiadów, `#[ignore] balance_sweep_thousand_seeds` (win rate 8,9%, średnio piętro 5,84 i 319 tur na 1000 seedów) oraz `balance_sweep_smoke` (100 seedów, determinizm, limit tur).
 - [x] Itemy: 4 sloty, mikstury/zwoje, pickup/use/equip/drop, identyfikacja, itemy na mapie w FOV.
 - [x] Save/profil: atomowy JSON v1, autosave, permadeath, `known_items` przeżywające śmierć.
 - [x] UI: overlay ekwipunku `i` (nawigacja, `e`, `d`), HUD z HP, sprzętem i sumami ataku/obrony.
@@ -283,30 +309,42 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - **Perki są informacyjne** — odblokowują się na poziomie 3 i są tylko wyświetlane; nie dają bonusów do statystyk (świadome, M5).
 - **MP to placeholder `(0,0)`** — brak systemu many; pasek MP czeka na przyszły etap.
 - **Ulepszenia działają od następnej próby** — zakup nie zmienia bieżącego `World`; bonusy wchodzą przez `World::new_with` przy `open`/`restart`.
-- **Wczesne piętra są zbyt łatwe** — balans contentu/spawnu w M7.
-- **AI czasem stoi w korytarzu** — wg przeglądów ok. 1,5% tur (`Flee`/A* bez kroku); obserwować przy M7.
+- **Wczesne piętra są zbyt łatwe, głębokie zbyt twarde** — sweep 1000 seedów
+  (bot, cel piętro 10) daje win rate 8,9%, średnio piętro 5,84 i 319 tur;
+  najczęstsza śmierć to `Kuźniczy golem` (503/1000), dalej `Popielny wąż` (146)
+  i `Szkielet` (98). Kandydat do strojenia: obrażenia/HP golema i tempo pul
+  Kuźni.
+- **AI czasem stoi w korytarzu** — wg przeglądów ok. 1,5% tur (`Flee`/A* bez kroku); obserwować przy M8.
 - **`actions/checkout@v4`** w CI — do podbicia na `@v5`.
-- **`noise` i `pathfinding`** — `pathfinding` używany w `ai.rs`, `noise` zarezerwowany (M7); nie usuwać bez decyzji.
+- **`noise` i `pathfinding`** — `pathfinding` używany w `ai.rs` i testowym `sim/bot.rs`; `noise` nadal zarezerwowany (nieużywany). Nie usuwać bez decyzji.
 - **`World::new`, `World::new_known` i `App::new` są `#[cfg(test)]`** — produkcyjnie `World::new_with` / `App::open`.
 - **`?` ekran pomocy** — planowany w M8; obecnie nieobsługiwany w `app.rs`.
 - **`content::skill(SkillId)`** — jedyny wyjątek od „content nie zna sim”; `content` importuje czysty `SkillId`. Nie dokładać tam logiki.
-- **Migracje zapisu i profilu** — save v1→v2 oraz profil v0/v1/v2→v3 obsłużone; profil o wersji przyszłej (> 3) jest odrzucany, a uszkodzony dokument przenoszony do `profile.corrupt-*.json` i raportowany. Przyszłe wersje dodawać w `migrate`/`load` z testem.
+- **Migracje zapisu i profilu** — save v1→v2→v3 (v2 dostaje świeży zegar zagłady) oraz profil v0/v1/v2→v3 obsłużone; save o wersji > 3 i profil o wersji > 3 są odrzucane, a uszkodzony dokument przenoszony do `*.corrupt-*.json` i raportowany. Przyszłe wersje dodawać w `migrate`/`load` z testem.
 - **Vaulty są opcjonalne i tylko od piętra 2** — 50% szans na piętro i jeden vault; przy zerwanej spójności stampowanie jest w pełni revertowane, więc piętro może zostać bez vaulta. Zapis nie przechowuje informacji o vaulcie (mapa, itemy i potwory już w save).
-- **Bossy rotują przez roster biomów** — co trzecie piętro ma bossa, ale identyfikacja nie zawsze odpowiada biomowi piętra: cykl biomów co 2 piętra nigdy nie trafia Krypt na wielokrotność 3, więc bez rotacji `crypt_lich` byłby nieosiągalny. Jeśli M7 (4/4) zmieni cykl lub regułę progu, uprościć `pick_boss`.
-- **Słabości są informacyjne** — `weakness`/`weakness_hint` zasilają tylko bestiariusz; walka nie zadaje dodatkowych obrażeń. Podpięcie pod formułę to temat balansu (M7 4/4).
+- **Bossy rotują przez roster biomów** — co trzecie piętro ma bossa, ale identyfikacja nie zawsze odpowiada biomowi piętra: cykl biomów co 2 piętra nigdy nie trafia Krypt na wielokrotność 3, więc bez rotacji `crypt_lich` byłby nieosiągalny. Jeśli M8 zmieni cykl lub regułę progu, uprościć `pick_boss`.
+- **Słabości są informacyjne** — `weakness`/`weakness_hint` zasilają tylko bestiariusz; walka nie zadaje dodatkowych obrażeń. Podpięcie pod formułę to ewentualny temat po M7 (balans).
+- **Zegar zagłady nie ma górnego limitu spawnów** — po zerze co 25 tur dochodzi jeden potwór, więc bardzo długie piętro może spuchnąć; sweep rzadko do tego doprowadza (bot średnio kończy po 319 turach). Jeśli M8 wydłuży piętra, rozważyć limit lub rosnący interwał.
 - **Boss/miniboss nie dają osobnej nagrody** — dzielą standardowe XP z `xp` szablonu (80/90/110 oraz 25/30); dedykowany łup to ewentualny dodatek w balansie.
 
-## 10. Następny etap M7 — plan wykonania
+## 10. Następny etap M8 — plan wykonania
 
-Cel z `roadmap.md`: zawartość i balans. Punkt startowy:
+Cel z `roadmap.md`: polish i wydanie. M7 jest zamknięty — biomy (1/4),
+vaulty (2/4), bossy/bestiariusz/klątwy (3/4) oraz zegar zagłady i sweep
+balansu (4/4) są gotowe. Punkt startowy M8:
 
-1. **Biomy** — 3 zestawy kafli/palety/tabel spawnu (Zalane Krypty, Zgliszcza, Kuźnie) wybierane po piętrze. **(1/4 gotowe: 2026-12-11)**
-2. **Bossy i minibossy** — własne szablony, gwarantowany spawn na piętrze progowym, nagroda. **(3/4 gotowe: 2026-12-12)**
-3. **Bestiariusz** — trwała wiedza o słabościach potworów, czytana z profilu. **(3/4 gotowe: 2026-12-12)**
-4. **Mutacje/klątwy** — tradeoffy nakładane przy zejściu; wpływ na statystyki i AI. **(3/4 gotowe jako przeklęte przedmioty: 2026-12-12)**
-5. **Zegar zagłady** — presja czasowa na piętrze. **(pozostało do M7 4/4)**
-6. **Vaulty** — prefabrykaty mapy + loot, przeniesione z M2. **(2/4 gotowe: 2026-12-12)**
-7. **Balans i sweep** — 1000 seedów: win rate, długość prób, krzywa trudności. **(pozostało do M7 4/4)**
+1. **Auto-explore, travel, powtórzenie akcji** — klawisz autorevealu i powtarzanie ostatniej akcji; musi omijać wrogów i nie wkraczać w FOV-owe pułapki.
+2. **Animacje glifów, opcjonalny dźwięk** — subtelne przejścia bez psucia proporcji layoutu.
+3. **Tryb ASCII-only i paleta dla daltonistów** — przełącznik motywu w `ui/theme.rs`, testy kontrastu jak dla pasków HUD.
+4. **Ekran pomocy (`?`)** — lista klawiszy i legenda glifów; obecnie `?` nieobsługiwany w `app.rs`.
+5. **Daily seed + tablica wyników** — seed z daty i lokalna tablica najlepszych prób z profilu.
+6. **README, zrzuty ekranu, binarki release** — instrukcja instalacji i buildy Linux/macOS/Windows.
+
+Sweep balansu odpalaj po każdej zmianie wpływającej na walkę lub spawn:
+
+```bash
+cargo test balance_sweep_thousand_seeds -- --ignored --nocapture
+```
 
 ## 11. Zasady pracy agenta (bramki)
 
@@ -329,7 +367,18 @@ cargo test
 
 | Sprawdzenie | Komenda | Oczekiwany wynik |
 |---|---|---|
-| Wszystkie testy | `cargo test` | **335 passed**, 0 failed |
+| Wszystkie testy | `cargo test` | **349 passed**, 0 failed (+1 ignored) |
+| Sweep balansu (1000 seedów) | `cargo test balance_sweep_thousand_seeds -- --ignored --nocapture` | ok (win rate 8,9%, średnio piętro 5,84) |
+| Sweep smoke (100 seedów) | `cargo test sim::bot::tests::balance_sweep_smoke` | ok (determinizm + limity) |
+| Bot: zejście po schodach | `cargo test sim::bot::tests::bot_walks_to_the_stairs_and_descends` | ok |
+| Zegar: stałe i tik | `cargo test sim::world::tests::doom_clock` | ok |
+| Zegar: spawn co 25 tur | `cargo test sim::world::tests::doom_spawns_a_monster_every_interval_after_the_clock_runs_out` | ok |
+| Zegar: kafel i dystans | `cargo test sim::world::tests::doom_spawns_avoid_occupied_tiles_and_keep_clearance` | ok |
+| Zegar: reset przy zejściu | `cargo test sim::world::tests::descending_resets_the_doom_clock` | ok |
+| Zegar: determinizm | `cargo test sim::world::tests::doom_spawns_are_deterministic_per_seed` | ok |
+| Zegar: UI | `cargo test ui::sidebar::tests::statuses_tab_leads_with_the_doom_clock` oraz `ui::log::tests::doom_events_are_rendered_as_warnings` | ok |
+| Save v3: migracja v1/v2, v4 | `cargo test save::tests::version_` | ok |
+| Save v3: ciągłość `doom_rng` | `cargo test save::tests::doom_stream_continues_after_load` | ok |
 | Sweep 1000 seedów (mapy) | `cargo test thousand_seeds_are_connected_and_have_one_stairs` | ok (piętra 1–9) |
 | Sweep 1000 seedów (elity) | `cargo test sim::world::tests::thousand_seeds_spawn_valid_elites_on_nine_floors` | ok (piętra 1–9) |
 | Bossy: co trzecie piętro | `cargo test sim::world::tests::bosses_spawn_on_every_third_floor_with_rotating_identities` | ok (3/6/9, dystans ≥ 12) |
@@ -357,8 +406,8 @@ cargo test
 | Biomy: cykl pięter | `cargo test sim::biome::tests` | ok |
 | Biomy: pule potworów/itemów | `cargo test sim::world::tests::biome_pools_follow_the_floor` oraz `sim::spawn::tests::forge_floors` | ok |
 | Biomy: tytuł i paleta mapy | `cargo test ui::map_view::tests::biome` | ok |
-| Roundtrip zapisu v2 | `cargo test save::tests::roundtrip_preserves_the_run_state` | ok |
-| Migracja v1→v2 i odrzucenie v3 | `cargo test save::tests::version_` | ok |
+| Roundtrip zapisu v3 | `cargo test save::tests::roundtrip_preserves_the_run_state` | ok |
+| Migracja v1→v2→v3 i odrzucenie v4 | `cargo test save::tests::version_` | ok |
 | Profil v2 i migracja | `cargo test meta::profile::tests::profile_v2` oraz `version_one_profile` | ok |
 | Profil: v0/v2, v4, korupcja | `cargo test meta::profile::tests::` (`missing_version`, `version_two`, `future_profile`, `corrupt_profile`, `unreadable_profile`) | ok |
 | Seed po wznowieniu | `cargo test app::tests::resuming_uses_the_saved_seed` | ok |
@@ -377,4 +426,4 @@ cargo test
 | PTY smoke | ręcznie: `cargo run -- --seed 1 --new --save-dir /tmp/ykw-smoke`, zagraj turę, wyjdź `q` | terminal wraca do normalnego trybu, brak paniki |
 
 Uwaga: `cargo run` jest interaktywne (TUI) — agent nie uruchamia go w testach.
-Liczbę 335 weryfikuje sama komenda `cargo test`.
+Liczbę 349 weryfikuje sama komenda `cargo test`.

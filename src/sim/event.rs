@@ -129,4 +129,11 @@ pub enum Event {
         /// Status kind that expired.
         kind: StatusKind,
     },
+    /// The doom clock ran out on this floor.
+    DoomStarted,
+    /// The doom clock summoned an extra monster.
+    DoomSpawn {
+        /// Display name of the summoned monster.
+        monster: &'static str,
+    },
 }

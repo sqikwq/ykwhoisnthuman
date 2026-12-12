@@ -24,10 +24,10 @@ use crate::sim::point::Point;
 use crate::sim::rng::GameRng;
 use crate::sim::skills::{SkillId, Skills};
 use crate::sim::status::{Status, StatusKind};
-use crate::sim::world::{GameState, INVENTORY_MAX, Player, World};
+use crate::sim::world::{GameState, INVENTORY_MAX, Player, World, doom_for_floor, doom_rng_for};
 
 /// Current save format version.
-pub const SAVE_VERSION: u32 = 2;
+pub const SAVE_VERSION: u32 = 3;
 /// Name of the save document.
 const SAVE_FILE: &str = "save.json";
 /// Temporary file used for the atomic rename.
@@ -54,6 +54,16 @@ struct SaveGame {
     /// Cumulative experience per skill id. Missing in v1 saves (defaults to none).
     #[serde(default)]
     skills: BTreeMap<String, u32>,
+    /// Turns left on the floor's doom clock. Missing before v3.
+    #[serde(default)]
+    doom_turns: u32,
+    /// Doom spawn stream. Missing before v3 and derived from the floor seed.
+    #[serde(default)]
+    doom_rng: Option<GameRng>,
+    /// Whether the doom clock already ran out on the current floor. Missing
+    /// before v3.
+    #[serde(default)]
+    doom_started: bool,
     rng: GameRng,
     state: String,
 }
@@ -311,6 +321,9 @@ fn world_to_save(world: &World) -> Option<SaveGame> {
             .map(|skill| (skill.id().to_owned(), world.skills.xp[skill.index()]))
             .collect(),
         rng: world.combat_rng.clone(),
+        doom_turns: world.doom_turns,
+        doom_rng: Some(world.doom_rng.clone()),
+        doom_started: world.doom_started,
         state: "playing".to_owned(),
     })
 }
@@ -319,11 +332,18 @@ fn world_to_save(world: &World) -> Option<SaveGame> {
 ///
 /// v1 documents lack `skills` and `statuses`; serde defaults already leave both
 /// empty, which `save_to_world` turns into default skills and no active
-/// statuses. Only the version marker changes, so loading stays idempotent.
+/// statuses. v1 and v2 documents also lack the doom clock, so the migration
+/// derives a fresh, not-yet-started clock for the current floor. Loading stays
+/// idempotent.
 fn migrate(save: &mut SaveGame) -> Result<()> {
     match save.version {
-        1 => save.version = 2,
-        2 => {}
+        1 | 2 => {
+            save.doom_turns = doom_for_floor(save.floor);
+            save.doom_rng = Some(doom_rng_for(save.seed, save.floor));
+            save.doom_started = false;
+            save.version = 3;
+        }
+        3 => {}
         version => {
             return Err(anyhow!(
                 "unsupported save version {version} (supported 1..={SAVE_VERSION})"
@@ -530,6 +550,13 @@ fn save_to_world(mut save: SaveGame) -> Result<World> {
 
     let visibility_scratch = vec![false; usize::from(map.width()) * usize::from(map.height())];
 
+    // A v3 document always carries its doom stream; anything older was migrated
+    // above. A doctored document missing it re-derives the floor stream rather
+    // than failing the whole load.
+    let seed = save.seed;
+    let floor = save.floor;
+    let doom_rng = save.doom_rng.unwrap_or_else(|| doom_rng_for(seed, floor));
+
     Ok(World {
         map,
         player,
@@ -544,6 +571,9 @@ fn save_to_world(mut save: SaveGame) -> Result<World> {
         xp: save.xp,
         skills,
         state: GameState::Playing,
+        doom_turns: save.doom_turns,
+        doom_started: save.doom_started,
+        doom_rng,
         combat_rng: save.rng,
         visibility_scratch,
     })
@@ -707,6 +737,8 @@ mod tests {
         assert_eq!(loaded.ground, world.ground);
         assert_eq!(loaded.disguises, world.disguises);
         assert_eq!(loaded.identified, world.identified);
+        assert_eq!(loaded.doom_turns, world.doom_turns);
+        assert_eq!(loaded.doom_started, world.doom_started);
         assert!(loaded.map.is_visible(loaded.player.pos));
     }
 
@@ -1069,32 +1101,93 @@ mod tests {
     }
 
     #[test]
-    fn version_two_save_loads_unchanged() {
+    fn version_two_save_migrates_with_a_fresh_doom_clock() {
         let dir = TempDir::new("migrate-v2");
         let manager = SaveManager::new(dir.path());
         let world = sample_world();
 
-        manager.save(&world).expect("save v2");
-        let loaded = manager.load().expect("v2 loads").expect("save exists");
+        let mut value = serde_json::to_value(world_to_save(&world).expect("living world"))
+            .expect("serialize save to value");
+        value["version"] = serde_json::json!(2);
+
+        for field in ["doom_turns", "doom_rng", "doom_started"] {
+            value
+                .as_object_mut()
+                .expect("save is an object")
+                .remove(field);
+        }
+
+        fs::write(
+            dir.path().join(SAVE_FILE),
+            serde_json::to_string(&value).expect("serialize v2 doc"),
+        )
+        .expect("write v2 save");
+
+        let loaded = manager.load().expect("v2 migrates").expect("save exists");
+
+        assert_eq!(loaded.floor, world.floor);
+        assert_eq!(loaded.doom_turns, doom_for_floor(world.floor));
+        assert!(!loaded.doom_started);
+
+        // The derived stream is the documented one for this seed and floor.
+        let mut expected = doom_rng_for(world.seed, world.floor);
+        let mut actual = loaded.doom_rng.clone();
+
+        for _ in 0..8 {
+            assert_eq!(actual.range(0, 1000), expected.range(0, 1000));
+        }
+    }
+
+    #[test]
+    fn version_three_save_loads_unchanged() {
+        let dir = TempDir::new("migrate-v3");
+        let manager = SaveManager::new(dir.path());
+        let world = sample_world();
+
+        manager.save(&world).expect("save v3");
+        let loaded = manager.load().expect("v3 loads").expect("save exists");
 
         assert_eq!(loaded.turn, world.turn);
         assert_eq!(loaded.skills, world.skills);
         assert_eq!(loaded.player.statuses, world.player.statuses);
+        assert_eq!(loaded.doom_turns, world.doom_turns);
+        assert_eq!(loaded.doom_started, world.doom_started);
     }
 
     #[test]
-    fn version_three_save_is_rejected() {
-        let dir = TempDir::new("migrate-v3");
+    fn version_four_save_is_rejected() {
+        let dir = TempDir::new("migrate-v4");
         let manager = SaveManager::new(dir.path());
         let mut save = world_to_save(&sample_world()).expect("living world");
-        save.version = 3;
+        save.version = 4;
         write_document(dir.path(), &save);
 
-        let error = manager.load().err().expect("v3 must be rejected");
+        let error = manager.load().err().expect("v4 must be rejected");
         let text = format!("{error:#}");
 
         assert!(text.contains("version"), "error was {text}");
-        assert!(text.contains('3'), "error was {text}");
+        assert!(text.contains('4'), "error was {text}");
+    }
+
+    #[test]
+    fn doom_stream_continues_after_load() {
+        let dir = TempDir::new("doom-rng");
+        let manager = SaveManager::new(dir.path());
+        let mut world = World::new(9001);
+        world.doom_turns = 3;
+        world.doom_started = false;
+
+        manager.save(&world).expect("save succeeds");
+        let mut loaded = manager.load().expect("load succeeds").expect("save exists");
+
+        assert_eq!(loaded.doom_turns, world.doom_turns);
+        assert!(!loaded.doom_started);
+
+        let mut expected = world.doom_rng.clone();
+
+        for _ in 0..8 {
+            assert_eq!(loaded.doom_rng.range(0, 1000), expected.range(0, 1000));
+        }
     }
 
     #[test]

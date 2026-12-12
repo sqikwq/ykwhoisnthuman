@@ -82,7 +82,8 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   **8** (`FOV_RADIUS`) i używa rekurencyjnego shadowcastingu (8 oktantów).
 - `World` (`sim/world.rs`) — mapa + `Player` + `Vec<Monster>` + piętro + licznik tur
   + seed + zabójstwa + XP + umiejętności (`Skills`) + `GameState`
-  (`Playing`/`Dead { cause }`). Stan zmienia wyłącznie
+  (`Playing`/`Dead { cause }`) + zegar zagłady (`doom_turns`, `doom_started`,
+  `doom_rng`). Stan zmienia wyłącznie
   `World::step(Action) -> Vec<Event>`; wrappery `try_move`, `wait`, `descend`
   istnieją tylko dla testów (`#[cfg(test)]`). `Move` w ścianę daje
   `Event::Blocked` bez zużycia tury; `Descend` poza schodami nic nie robi.
@@ -90,7 +91,8 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   Kolejność `step`: martwy → pusto; rozwiąż akcję; brak tury → zwróć;
   `turn += 1`, clamp HP, FOV; XP za akcję; tik statusów istniejących **przed**
   akcją (nowo nałożone nie tikują); śmierć od statusu kończy turę bez AI;
-  AI potworów (może zabić). `Drop`/`Unequip` są darmowe (poza turą).
+  tik zegara zagłady (pomijany w turze zejścia); AI potworów (może zabić).
+  `Drop`/`Unequip` są darmowe (poza turą).
 - `Skills` (`sim/skills.rs`) — 5 umiejętności (`Combat`, `Melee`, `Dodge`,
   `Stealth`, `Magic`) z kumulatywnym XP; poziom = `xp / 40 + 1`. XP bez RNG:
   trafienie +2 Combat (+2 Melee z bronią), zabicie +5 Combat, mikstura/zwój +3
@@ -112,7 +114,8 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   `ItemUsed`, `ItemEquipped { display_name, slot, cursed }`, `ItemDropped`,
   `ItemUnequipped`, `ItemIdentified { id, real_name }`, `Healed`, `InventoryFull`,
   `NothingHere`, `NoEffect`), a także postępu (`SkillRaised { skill, level }`,
-  `StatusApplied`, `StatusTicked`, `StatusExpired`). Polskie zdania i kolory
+  `StatusApplied`, `StatusTicked`, `StatusExpired`) i zegara zagłady
+  (`DoomStarted`, `DoomSpawn { monster }`). Polskie zdania i kolory
   powstają wyłącznie w `ui/log.rs`, `ui/bestiary.rs`, `ui/death_screen.rs` i
   `ui/sidebar.rs`.
 - Identyfikacja: `World::display_name(id)` zwraca prawdziwą nazwę dla
@@ -165,6 +168,19 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   nie kafle vaulta ani inne potwory; dystans Chebysheva ≥ 12 dla bossa (relaks
   do 8 na mikro-mapach) i ≥ 10 dla minibossa. Bossy mają `flee_hp_percent = 0`.
   Testy: 1000 seedów × piętra 1–9.
+- Zegar zagłady (`sim/world.rs`): każda próba ma `doom_turns` = `doom_for_floor(floor)`
+  = **240 + floor × 40** tur; licznik spada o 1 na turę zużywającą czas (darmowe
+  akcje, śmierć i tura zejścia go nie ruszają) i zatrzymuje się na 0. Po dojściu
+  do 0 `step` emituje raz `Event::DoomStarted`, a następnie co
+  `DOOM_SPAWN_INTERVAL = 25` tur (mnożniki bezwzględnego `turn`, bez dodatkowego
+  licznika w zapisie) przyzywa `Event::DoomSpawn { monster }`. Dodatkowy potwór
+  pochodzi z ważonej puli biomu (bez bossów/minibossów) i staje wyłącznie na
+  `Floor`, nie na graczu/schodach/itemach/innych potworach, w odległości
+  Chebysheva ≥ 10 (relaks do 6 na mikro-mapach). Pozycję i gatunek losuje osobny,
+  serializowany strumień `doom_rng` = `floor_seed ^ 0xD00D_5EED_D00D_5EED`, więc
+  determinizm i ciągłość po `load` są zachowane. `new_with`/`load_floor` startują
+  pełny zegar; zakładka Statusy pokazuje pierwszą linię `Zagłada: N tur` /
+  `Zagłada nadeszła`.
 - Procgen: nieparzyste piętra BSP, parzyste cellular automata. Po generacji
   następuje jednoprzebiegowe łączenie komponentów L-korytarzami oraz walidacja:
   flood fill od gracza, dokładnie jedna `StairsDown`, minimum 25% podłogi,
@@ -208,7 +224,8 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
 ```
 src/main.rs        // clap + pętla gry
 src/app.rs         // stan aplikacji, klawisze, autosave, restart, raport śmierci
-src/sim/           // mapa, FOV, walka, AI, itemy, skille, statusy, biomy, procgen, vaulty, rng, progression
+src/sim/           // mapa, FOV, walka, AI, itemy, skille, statusy, biomy, procgen, vaulty, rng, progression, zegar zagłady
+src/sim/bot.rs     // deterministyczny bot headless + sweep balansu (tylko #[cfg(test)])
 src/ui/            // layout, map_view, sidebar, hud, log, theme, inventory, meta, bestiary
 src/content/       // dane w TOML (potwory, itemy, umiejętności/perki, ulepszenia, biomy, vaulty)
 src/meta/          // profile.rs — trwały profil gracza (v3)
@@ -225,6 +242,7 @@ cargo run -- --save-dir PATH  # nadpisuje katalog zapisu
 cargo run -- --debug          # overlay debug (F1)
 cargo build                   # kompilacja
 cargo test                    # testy
+cargo test balance_sweep_thousand_seeds -- --ignored --nocapture   # sweep balansu (1000 seedów)
 cargo fmt && cargo clippy --all-targets -- -D warnings
 ```
 
@@ -247,18 +265,21 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
   `ykwhoisnthuman` (`XDG_DATA_HOME/ykwhoisnthuman`,
   `$HOME/.local/share/ykwhoisnthuman`), a ostateczny fallback to bieżący
   katalog `.`.
-- `save.json` to JSON z `SAVE_VERSION = 2`. DTO (`SaveGame`, `PlayerSave`,
+- `save.json` to JSON z `SAVE_VERSION = 3`. DTO (`SaveGame`, `PlayerSave`,
   `MapSave`, `MonsterSave`, `GroundSave`, `StatusSave`) trzymają owned stringi,
   bo symulacja używa `&'static str`; `visible` nie jest zapisywane — po `load`
   FOV jest liczone od nowa. `GameRng` serializuje stan `ChaCha8Rng`, więc
   losowość jest ciągła po wznowieniu. Umiejętności są w `BTreeMap<String,u32>`
-  (`skills`), statusy w `PlayerSave.statuses` (`kind` + `remaining`).
+  (`skills`), statusy w `PlayerSave.statuses` (`kind` + `remaining`), a zegar
+  zagłady w `doom_turns`, `doom_started` i `doom_rng` (serializowany strumień
+  `ChaCha8Rng`).
 - Migracje: jawna funkcja `save::migrate(&mut SaveGame)` obsługuje
-  `match version { 1 => 2, 2 => {}, _ => Err }`; dokumenty v1 (bez
-  `skills`/`statuses`) ładują się z domyślnymi wartościami (wszystkie
-  umiejętności na poziomie 1, brak statusów), a wersje spoza `1..=2` są
-  odrzucane. Statusy nie tikują przy `load` — tikają dopiero w `step`, więc
-  wczytanie nie podwaja obrażeń.
+  `match version { 1 | 2 => 3, 3 => {}, _ => Err }`; dokumenty v1 (bez
+  `skills`/`statuses`) i v2 (bez pól zagłady) ładują się z domyślnymi
+  wartościami (wszystkie umiejętności na poziomie 1, brak statusów, pełny
+  `doom_for_floor(floor)` i strumień `doom_rng_for(seed, floor)`), a wersje
+  spoza `1..=3` są odrzucane. Statusy nie tikują przy `load` — tikają dopiero
+  w `step`, więc wczytanie nie podwaja obrażeń.
 - Zapis jest atomowy (`save.json.tmp` → rename, `create_dir_all`). Uszkodzony
   JSON trafia do `save.corrupt-{timestamp}.json` (bez nadpisywania), a `load`
   zwraca `Err`; `App::open` loguje ostrzeżenie i startuje nową próbę.

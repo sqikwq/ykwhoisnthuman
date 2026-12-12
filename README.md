@@ -4,13 +4,14 @@ Terminalowy roguelike w Rust (`ratatui` + `crossterm`), mroczne fantasy / loch.
 
 ## Status
 
-Ukończone etapy M0–M6: szkielet projektu, layout Preset A, mapa z FOV i kamerą,
-walka z AI, przedmioty i ekwipunek, umiejętności, perki i statusy oraz
-meta-progresja (insighty, rekordy, drzewko ulepszeń, raport śmierci). Trwa etap
-M7 — zawartość i balans; gotowe są biomy (palety, pule potworów i itemów),
-vaulty (prefabrykaty z lootem i strażnikami) oraz bossy/minibossy z bestiariuszem
-słabości i przeklętymi przedmiotami.
-Stan: 335 testów, CI zielone (`fmt`, `clippy -D warnings`, `build`, `test`).
+Ukończone etapy M0–M7: szkielet projektu, layout Preset A, mapa z FOV i kamerą,
+walka z AI, przedmioty i ekwipunek, umiejętności, perki i statusy, meta-progresja
+(insighty, rekordy, drzewko ulepszeń, raport śmierci) oraz zawartość i balans:
+biomy, vaulty (prefabrykaty z lootem i strażnikami), bossy/minibossy z bestiariuszem
+słabości, przeklęte przedmioty, zegar zagłady (presja czasowa na piętrze) i sweep
+1000 seedów na headlesowym bocie. Następny etap to M8 — polish i wydanie.
+Stan: 349 testów (+1 ignorowany sweep balansu), CI zielone
+(`fmt`, `clippy -D warnings`, `build`, `test`).
 
 ## Szybki start
 
