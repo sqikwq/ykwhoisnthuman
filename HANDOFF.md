@@ -23,7 +23,7 @@ Następny etap to **M8 — polish i wydanie**. Od tego miejsca zaczynaj pracę.
 | Ostatni commit | M7 (4/4) — zegar zagłady, sweep balansu, domknięcie M7 |
 | Etapy ukończone | M0, M1, M2, M3, M4, M5, M6, M7 |
 | Następny etap | M8 — Polish i wydanie |
-| Testy | **349 passed**, 0 failed (+1 `#[ignore]` sweep) |
+| Testy | **354 passed**, 0 failed (+1 `#[ignore]` sweep) |
 | CI | zielone: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build`, `cargo test` |
 | Toolchain | Rust **1.88.0** (`rust-toolchain.toml`, komponenty `rustfmt`, `clippy`) |
 
@@ -166,7 +166,7 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - **Determinizm:** `GameRng` nad `ChaCha8Rng`; seed piętra
   `seed ^ (floor * 0x9E3779B97F4A7C15)`, próby procgenu
   `floor_seed ^ (attempt * 0x9E3779B97F4A7C15)`. Osobne strumienie: walka
-  `seed ^ 0x9E3779B97F4A7C15`, spawn `floor_seed ^ 0x5EED_5EED_5EED_5EED`, itemy
+  `seed ^ 0xC0B1_7A11_5EED_1E55`, spawn `floor_seed ^ 0x5EED_5EED_5EED_5EED`, itemy
   `floor_seed ^ 0x17E3_5EED_17E3_5EED`, loot vaultów
   `floor_seed ^ 0x10A7_5EED_10A7_5EED`, strażnicy vaultów
   `floor_seed ^ 0x6A17_5EED_6A17_5EED`, vaulty
@@ -190,8 +190,8 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
   jedne schody); porażka = pełny revert i kolejny kandydat (maks. 24). Jeden
   vault na piętro; `World::populate_floor` dokłada loot (pula itemów: biom +
   piętro) i strażników (pula potworów biomu). Kolejność: procgen → vaulty →
-  loot → itemy (bez kafli vaulta) → potwory (bez lootu/strażników/itemów) →
-  strażnicy. Zapis bez zmian (mapa, itemy i potwory już w save).
+  loot → itemy (bez całego prostokąta vaulta) → potwory (bez lootu/strażników/
+  itemów) → strażnicy. Zapis bez zmian (mapa, itemy i potwory już w save).
 - **FOV i kamera:** `map::visible_tiles` / `visible_tiles_into` to czyste funkcje
   używane przez `compute_fov` i percepcję potworów (promień 8, 8 oktantów); kamera
   w `ui/map_view.rs` centruje na graczu i clampuje do krawędzi mapy.
@@ -203,9 +203,10 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
   brak/zbędny hint), potwora jednocześnie `boss` i `miniboss`, złe ulepszenia
   (zerowy bonus, `cost`/`max_level` < 1, nieistniejący prerekwizyt), złe biomy
   (nieznany `BiomeId`, kolor spoza `BIOME_COLORS`, nieistniejący potwór, waga 0,
-  `min_floor` 0, nieistniejący vault, boss/miniboss w puli lub z nieistniejącym
-  id/flagą, wspólny boss dwóch biomów) oraz złe vaulty (duplikaty, puste nazwy,
-  znane biomy, nieprostokątny layout, zły znak, brak/dwa otwory, brak lootu).
+  `min_floor` 0, brak `boss`, nieistniejący vault, boss/miniboss w puli lub
+  z nieistniejącym id/flagą, wspólny boss dwóch biomów) oraz złe vaulty
+  (duplikaty, puste nazwy, znane biomy, nieprostokątny layout, zły znak,
+  brak/dwa otwory, brak lootu).
   Przeklęty item musi mieć co najmniej jedną ujemną i jedną dodatnią statystykę.
   Katalog: 11 potworów (6 zwykłych, 3 bossy, 2 minibossy), 16 itemów (3
   przeklęte), 5 umiejętności z perkami, 3 ulepszenia meta, 3 biomy, 3 vaulty.
@@ -226,7 +227,10 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
   (miniboss). Boss pochodzi z rotacji rosteru bossów (`BiomeId::ALL`, start od
   biomu pierwszego piętra bossa), bo cykl biomów co 2 piętra nigdy nie trafia
   Krypt na wielokrotność 3 — bez rotacji `crypt_lich` byłby nieosiągalny.
-  `VaultPlacement.tiles` blokuje cały prostokąt vaulta. Bossy nie uciekają.
+  `VaultPlacement.tiles` blokuje cały prostokąt vaulta (elity i zwykłe itemy).
+  Bossy nie uciekają; każdy biom musi deklarować bossa i `validate_biomes`
+  panikuje, gdy go brakuje. Test statystyczny pilnuje, by miniboss pojawiał się
+  na 8–22% kwalifikujących się pięter (cel 15%).
 - **Zegar zagłady:** `World::doom_turns` startuje z `doom_for_floor(floor)`
   (240 + floor × 40) w `new_with` i `load_floor`; `doom_started` i `doom_rng`
   (strumień `floor_seed ^ 0xD00D_5EED_D00D_5EED`) są w zapisie v3. `step` tikuje
@@ -237,13 +241,16 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
   w odległości Chebysheva ≥ 10 (relaks 6), nie na graczu/schodach/itemach/
   potworach. Kadencja używa bezwzględnego `turn % 25`, więc nie potrzeba
   dodatkowego licznika w zapisie; pozycję i gatunek losuje `doom_rng`.
+  Przyzwane potwory startują od razu w `AiState::Chase` z `target = player.pos`,
+  więc realnie gonią gracza, zamiast czekać obudzone.
 - **Sweep balansu:** `src/sim/bot.rs` (tylko `#[cfg(test)]`) prowadzi
   deterministycznego bota: atakuje sąsiadujące potwory, inaczej idzie A* do
   schodów (omija ściany i potwory, z awaryjnym planem po potworze blokującym
   korytarz) i schodzi. Limity: 2000 tur/piętro, 30000 tur/run. Test
-  `#[ignore] balance_sweep_thousand_seeds` wypisuje win rate, średnie piętro/tury
-  i rozkład przyczyn śmierci; `balance_sweep_smoke` (100 seedów) pilnuje limitów,
-  determinizmu i braku panik.
+  `#[ignore] balance_sweep_thousand_seeds` wypisuje win rate, średnie piętro/tury,
+  liczniki `DoomStarted`/`DoomSpawn` i rozkład przyczyn śmierci, a także pilnuje
+  łagodnych progów regresyjnych (win rate ≤ 0,6, średnie piętro 2–9);
+  `balance_sweep_smoke` (100 seedów) pilnuje limitów, determinizmu i braku panik.
 - **Umiejętności i statusy:** XP/poziomy w `sim/skills.rs` (kumulatywne, 40/poziom),
   statusy w `sim/status.rs`; `Player::attack_total()` dolicza bonus Siły.
   Perki są informacyjne i wyświetlane w sidebarze po osiągnięciu poziomu.
@@ -286,8 +293,8 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - [x] Elity M7 (3/4): `boss`/`miniboss`/`weakness`/`weakness_hint` w `MonsterTemplate`, 3 bossy + 2 minibossy, `biomes.toml` z `boss`/`minibosses`, spawn elit z własnego strumienia (co 3 piętra + 15% od piętra 2), dystans 12/10 z relaksem 8, sweep 1000 seedów × piętra 1–9.
 - [x] Bestiariusz M7 (3/4): profil v3 z `seen_monsters`, `record_kill`/`monster_kills`, `WEAKNESS_KILLS = 3`, `MonsterKilled { id }`, atomowy zapis profilu; overlay `v` z `???`/`?`/pełną słabością i hintem, render 100×30/120×40.
 - [x] Klątwy M7 (3/4): `cursed_blade`/`ash_armor`/`greed_ring` z walidacją `cursed` ⇔ ujemna + dodatnia statystyka, `ItemEquipped { cursed }`, oznaczenia `!`/`(przeklęty)` w HUD, overlayu i logu, roundtrip zapisu.
-- [x] Zegar zagłady M7 (4/4): `doom_turns` = 240 + floor × 40, `doom_started`, serializowany `doom_rng`, tik w `step` przed AI (poza turą zejścia), `DoomStarted` raz i `DoomSpawn` co 25 tur z puli biomu, save v3 z migracją v1/v2→v3, linia `Zagłada: …` w Statusach, ostrzeżenia w logu.
-- [x] Sweep M7 (4/4): `sim/bot.rs` (`#[cfg(test)]`) z A* do schodów i atakiem sąsiadów, `#[ignore] balance_sweep_thousand_seeds` (win rate 8,9%, średnio piętro 5,84 i 319 tur na 1000 seedów) oraz `balance_sweep_smoke` (100 seedów, determinizm, limit tur).
+- [x] Zegar zagłady M7 (4/4): `doom_turns` = 240 + floor × 40, `doom_started`, serializowany `doom_rng`, tik w `step` przed AI (poza turą zejścia), `DoomStarted` raz i `DoomSpawn` co 25 tur z puli biomu, przyzwane potwory startują w `AiState::Chase` z celem na graczu, save v3 z migracją v1/v2→v3, linia `Zagłada: …` w Statusach, ostrzeżenia w logu.
+- [x] Sweep M7 (4/4): `sim/bot.rs` (`#[cfg(test)]`) z A* do schodów i atakiem sąsiadów, `#[ignore] balance_sweep_thousand_seeds` (win rate 9,0%, średnio piętro 5,78 i 315,6 tury na 1000 seedów, 0 startów zagłady) z licznikami `DoomStarted`/`DoomSpawn` i łagodnymi progami regresyjnymi oraz `balance_sweep_smoke` (100 seedów, determinizm, limit tur).
 - [x] Itemy: 4 sloty, mikstury/zwoje, pickup/use/equip/drop, identyfikacja, itemy na mapie w FOV.
 - [x] Save/profil: atomowy JSON v1, autosave, permadeath, `known_items` przeżywające śmierć.
 - [x] UI: overlay ekwipunku `i` (nawigacja, `e`, `d`), HUD z HP, sprzętem i sumami ataku/obrony.
@@ -310,10 +317,11 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - **MP to placeholder `(0,0)`** — brak systemu many; pasek MP czeka na przyszły etap.
 - **Ulepszenia działają od następnej próby** — zakup nie zmienia bieżącego `World`; bonusy wchodzą przez `World::new_with` przy `open`/`restart`.
 - **Wczesne piętra są zbyt łatwe, głębokie zbyt twarde** — sweep 1000 seedów
-  (bot, cel piętro 10) daje win rate 8,9%, średnio piętro 5,84 i 319 tur;
-  najczęstsza śmierć to `Kuźniczy golem` (503/1000), dalej `Popielny wąż` (146)
-  i `Szkielet` (98). Kandydat do strojenia: obrażenia/HP golema i tempo pul
-  Kuźni.
+  (bot, cel piętro 10) daje win rate 9,0%, średnio piętro 5,78 i 315,6 tury;
+  najczęstsza śmierć to `Kuźniczy golem` (489/1000), dalej `Popielny wąż` (143)
+  i `Szkielet` (106). Zagłada nie zdążyła wystartować w żadnej próbie (0 startów,
+  0 spawnów — bot schodzi przed 280. turą). Kandydat do strojenia: obrażenia/HP
+  golema i tempo pul Kuźni.
 - **AI czasem stoi w korytarzu** — wg przeglądów ok. 1,5% tur (`Flee`/A* bez kroku); obserwować przy M8.
 - **`actions/checkout@v4`** w CI — do podbicia na `@v5`.
 - **`noise` i `pathfinding`** — `pathfinding` używany w `ai.rs` i testowym `sim/bot.rs`; `noise` nadal zarezerwowany (nieużywany). Nie usuwać bez decyzji.
@@ -324,7 +332,7 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - **Vaulty są opcjonalne i tylko od piętra 2** — 50% szans na piętro i jeden vault; przy zerwanej spójności stampowanie jest w pełni revertowane, więc piętro może zostać bez vaulta. Zapis nie przechowuje informacji o vaulcie (mapa, itemy i potwory już w save).
 - **Bossy rotują przez roster biomów** — co trzecie piętro ma bossa, ale identyfikacja nie zawsze odpowiada biomowi piętra: cykl biomów co 2 piętra nigdy nie trafia Krypt na wielokrotność 3, więc bez rotacji `crypt_lich` byłby nieosiągalny. Jeśli M8 zmieni cykl lub regułę progu, uprościć `pick_boss`.
 - **Słabości są informacyjne** — `weakness`/`weakness_hint` zasilają tylko bestiariusz; walka nie zadaje dodatkowych obrażeń. Podpięcie pod formułę to ewentualny temat po M7 (balans).
-- **Zegar zagłady nie ma górnego limitu spawnów** — po zerze co 25 tur dochodzi jeden potwór, więc bardzo długie piętro może spuchnąć; sweep rzadko do tego doprowadza (bot średnio kończy po 319 turach). Jeśli M8 wydłuży piętra, rozważyć limit lub rosnący interwał.
+- **Zegar zagłady nie ma górnego limitu spawnów** — po zerze co 25 tur dochodzi jeden potwór, więc bardzo długie piętro może spuchnąć; sweep rzadko do tego doprowadza (bot średnio kończy po 315,6 tury i nigdy nie doczekał zagłady). Jeśli M8 wydłuży piętra, rozważyć limit lub rosnący interwał.
 - **Boss/miniboss nie dają osobnej nagrody** — dzielą standardowe XP z `xp` szablonu (80/90/110 oraz 25/30); dedykowany łup to ewentualny dodatek w balansie.
 
 ## 10. Następny etap M8 — plan wykonania
@@ -367,11 +375,12 @@ cargo test
 
 | Sprawdzenie | Komenda | Oczekiwany wynik |
 |---|---|---|
-| Wszystkie testy | `cargo test` | **349 passed**, 0 failed (+1 ignored) |
-| Sweep balansu (1000 seedów) | `cargo test balance_sweep_thousand_seeds -- --ignored --nocapture` | ok (win rate 8,9%, średnio piętro 5,84) |
+| Wszystkie testy | `cargo test` | **354 passed**, 0 failed (+1 ignored) |
+| Sweep balansu (1000 seedów) | `cargo test balance_sweep_thousand_seeds -- --ignored --nocapture` | ok (win rate 9,0%, średnio piętro 5,78) |
 | Sweep smoke (100 seedów) | `cargo test sim::bot::tests::balance_sweep_smoke` | ok (determinizm + limity) |
 | Bot: zejście po schodach | `cargo test sim::bot::tests::bot_walks_to_the_stairs_and_descends` | ok |
 | Zegar: stałe i tik | `cargo test sim::world::tests::doom_clock` | ok |
+| Zegar: pościg potwora | `cargo test sim::world::tests::doom_monsters_chase_the_player` | ok |
 | Zegar: spawn co 25 tur | `cargo test sim::world::tests::doom_spawns_a_monster_every_interval_after_the_clock_runs_out` | ok |
 | Zegar: kafel i dystans | `cargo test sim::world::tests::doom_spawns_avoid_occupied_tiles_and_keep_clearance` | ok |
 | Zegar: reset przy zejściu | `cargo test sim::world::tests::descending_resets_the_doom_clock` | ok |
@@ -379,6 +388,10 @@ cargo test
 | Zegar: UI | `cargo test ui::sidebar::tests::statuses_tab_leads_with_the_doom_clock` oraz `ui::log::tests::doom_events_are_rendered_as_warnings` | ok |
 | Save v3: migracja v1/v2, v4 | `cargo test save::tests::version_` | ok |
 | Save v3: ciągłość `doom_rng` | `cargo test save::tests::doom_stream_continues_after_load` | ok |
+| Vault: itemy poza prostokątem | `cargo test sim::world::tests::regular_items_never_land_on_vault_tiles` | ok |
+| Minibossy: odsetek ~15% | `cargo test sim::world::tests::miniboss_rate_stays_near_fifteen_percent` | ok (8–22%) |
+| Content: biom bez bossa | `cargo test content::tests::biome_validation_rejects_a_biome_without_a_boss` | ok |
+| Blink: nie na potwora | `cargo test sim::world::tests::blink_never_lands_on_a_monster` | ok |
 | Sweep 1000 seedów (mapy) | `cargo test thousand_seeds_are_connected_and_have_one_stairs` | ok (piętra 1–9) |
 | Sweep 1000 seedów (elity) | `cargo test sim::world::tests::thousand_seeds_spawn_valid_elites_on_nine_floors` | ok (piętra 1–9) |
 | Bossy: co trzecie piętro | `cargo test sim::world::tests::bosses_spawn_on_every_third_floor_with_rotating_identities` | ok (3/6/9, dystans ≥ 12) |
@@ -426,4 +439,4 @@ cargo test
 | PTY smoke | ręcznie: `cargo run -- --seed 1 --new --save-dir /tmp/ykw-smoke`, zagraj turę, wyjdź `q` | terminal wraca do normalnego trybu, brak paniki |
 
 Uwaga: `cargo run` jest interaktywne (TUI) — agent nie uruchamia go w testach.
-Liczbę 349 weryfikuje sama komenda `cargo test`.
+Liczbę 354 weryfikuje sama komenda `cargo test`.

@@ -929,6 +929,12 @@ fn validate_biomes(db: &BiomeDb) {
             );
         }
 
+        assert!(
+            biome.boss.is_some(),
+            "biome `{}` must declare a boss",
+            biome.id
+        );
+
         if let Some(boss_id) = &biome.boss {
             let Some(template) = monster(boss_id) else {
                 panic!("biome `{}` lists unknown boss `{boss_id}`", biome.id);
@@ -1963,6 +1969,14 @@ mod tests {
     fn biome_validation_rejects_vaults_from_other_biomes() {
         let mut db = copy_biomes();
         db.biome[0].vaults = vec!["forge_cache".to_owned()];
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "must declare a boss")]
+    fn biome_validation_rejects_a_biome_without_a_boss() {
+        let mut db = copy_biomes();
+        db.biome[0].boss = None;
         validate_biomes(&db);
     }
 

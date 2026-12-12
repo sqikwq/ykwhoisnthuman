@@ -10,6 +10,7 @@ use pathfinding::prelude::astar;
 
 use crate::sim::action::Action;
 use crate::sim::entity::Monster;
+use crate::sim::event::Event;
 use crate::sim::map::{Map, Tile};
 use crate::sim::point::Point;
 use crate::sim::world::{Cause, GameState, World};
@@ -63,6 +64,10 @@ pub struct BotOutcome {
     pub cause: Option<Cause>,
     /// Why the bot stopped.
     pub end: BotEnd,
+    /// How many times the doom clock announced itself during the run.
+    pub doom_started: u32,
+    /// How many monsters the doom clock summoned during the run.
+    pub doom_spawns: u32,
 }
 
 impl BotOutcome {
@@ -86,26 +91,53 @@ fn run_world(mut world: World, target_floor: u32) -> BotOutcome {
     let mut agent = Agent::new();
     let start_turn = world.turn;
     let mut floor_start = world.turn;
+    let mut doom_started = 0;
+    let mut doom_spawns = 0;
 
     loop {
         if world.is_dead() {
-            return outcome(&world, start_turn, BotEnd::Died);
+            return outcome(&world, start_turn, BotEnd::Died, doom_started, doom_spawns);
         }
 
         if world.floor >= target_floor {
-            return outcome(&world, start_turn, BotEnd::ReachedTarget);
+            return outcome(
+                &world,
+                start_turn,
+                BotEnd::ReachedTarget,
+                doom_started,
+                doom_spawns,
+            );
         }
 
         if world.turn.saturating_sub(start_turn) >= TOTAL_TURN_LIMIT {
-            return outcome(&world, start_turn, BotEnd::TotalLimit);
+            return outcome(
+                &world,
+                start_turn,
+                BotEnd::TotalLimit,
+                doom_started,
+                doom_spawns,
+            );
         }
 
         if world.turn.saturating_sub(floor_start) >= FLOOR_TURN_LIMIT {
-            return outcome(&world, start_turn, BotEnd::FloorLimit);
+            return outcome(
+                &world,
+                start_turn,
+                BotEnd::FloorLimit,
+                doom_started,
+                doom_spawns,
+            );
         }
 
         let floor = world.floor;
-        world.step(agent.next_action(&world));
+
+        for event in world.step(agent.next_action(&world)) {
+            match event {
+                Event::DoomStarted => doom_started += 1,
+                Event::DoomSpawn { .. } => doom_spawns += 1,
+                _ => {}
+            }
+        }
 
         if world.floor != floor {
             floor_start = world.turn;
@@ -114,7 +146,13 @@ fn run_world(mut world: World, target_floor: u32) -> BotOutcome {
 }
 
 /// Snapshots the final state into a [`BotOutcome`].
-fn outcome(world: &World, start_turn: u64, end: BotEnd) -> BotOutcome {
+fn outcome(
+    world: &World,
+    start_turn: u64,
+    end: BotEnd,
+    doom_started: u32,
+    doom_spawns: u32,
+) -> BotOutcome {
     let cause = match world.state {
         GameState::Dead { cause } => Some(cause),
         GameState::Playing => None,
@@ -126,6 +164,8 @@ fn outcome(world: &World, start_turn: u64, end: BotEnd) -> BotOutcome {
         alive: !world.is_dead(),
         cause,
         end,
+        doom_started,
+        doom_spawns,
     }
 }
 
@@ -374,6 +414,8 @@ mod tests {
         let mut wins = 0;
         let mut floor_sum = 0u64;
         let mut turn_sum = 0u64;
+        let mut doom_started = 0u32;
+        let mut doom_spawns = 0u32;
         let mut causes: BTreeMap<String, u32> = BTreeMap::new();
 
         for seed in 0..u64::from(RUNS) {
@@ -391,6 +433,8 @@ mod tests {
 
             floor_sum += u64::from(result.floor);
             turn_sum += result.turns;
+            doom_started += result.doom_started;
+            doom_spawns += result.doom_spawns;
             *causes.entry(result.cause_label()).or_default() += 1;
         }
 
@@ -403,12 +447,21 @@ mod tests {
         println!("win rate: {win_rate:.3} ({wins}/{RUNS})");
         println!("mean floor: {mean_floor:.2}");
         println!("mean turns: {mean_turns:.1}");
+        println!("doom: {doom_started} started, {doom_spawns} spawns");
         println!("ends:");
 
         for (cause, count) in &causes {
             println!("  {cause}: {count}");
         }
 
-        assert!((0.0..=1.0).contains(&win_rate));
+        // Gentle regression guards around the numbers recorded in HANDOFF.
+        assert!(
+            (0.0..=0.6).contains(&win_rate),
+            "win rate {win_rate:.3} left 0.0..=0.6"
+        );
+        assert!(
+            (2.0..=9.0).contains(&mean_floor),
+            "mean floor {mean_floor:.2} left 2.0..=9.0"
+        );
     }
 }

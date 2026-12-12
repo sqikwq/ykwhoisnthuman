@@ -10,7 +10,7 @@ walka z AI, przedmioty i ekwipunek, umiejętności, perki i statusy, meta-progre
 biomy, vaulty (prefabrykaty z lootem i strażnikami), bossy/minibossy z bestiariuszem
 słabości, przeklęte przedmioty, zegar zagłady (presja czasowa na piętrze) i sweep
 1000 seedów na headlesowym bocie. Następny etap to M8 — polish i wydanie.
-Stan: 349 testów (+1 ignorowany sweep balansu), CI zielone
+Stan: 354 testów (+1 ignorowany sweep balansu), CI zielone
 (`fmt`, `clippy -D warnings`, `build`, `test`).
 
 ## Szybki start

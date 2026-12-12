@@ -92,7 +92,8 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   `turn += 1`, clamp HP, FOV; XP za akcję; tik statusów istniejących **przed**
   akcją (nowo nałożone nie tikują); śmierć od statusu kończy turę bez AI;
   tik zegara zagłady (pomijany w turze zejścia); AI potworów (może zabić).
-  `Drop`/`Unequip` są darmowe (poza turą).
+  `Drop`/`Unequip` są darmowe (poza turą). Zwój migotania (`blink`) wybiera
+  wyłącznie kafle `walkable`, na których nie stoi żaden potwór.
 - `Skills` (`sim/skills.rs`) — 5 umiejętności (`Combat`, `Melee`, `Dodge`,
   `Stealth`, `Magic`) z kumulatywnym XP; poziom = `xp / 40 + 1`. XP bez RNG:
   trafienie +2 Combat (+2 Melee z bronią), zabicie +5 Combat, mikstura/zwój +3
@@ -146,7 +147,8 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
 - `GameRng` (`sim/rng.rs`) opakowuje `ChaCha8Rng`. Seed piętra to
   `seed ^ (floor * 0x9E3779B97F4A7C15)` (`procgen::floor_seed`), kolejne próby
   procgenu używają `floor_seed ^ (attempt * 0x9E3779B97F4A7C15)`. Walka ma
-  osobny strumień `seed ^ 0x9E3779B97F4A7C15`, a spawn
+  osobny strumień `seed ^ 0xC0B1_7A11_5EED_1E55` (unikalna nieparzysta sól,
+  różna od `procgen::GOLDEN` i pozostałych soli), a spawn
   `GameRng::new(floor_seed ^ 0x5EED_5EED_5EED_5EED)` — akcje gracza nie zmieniają
   ani spawnu, ani procgenu.
 - Spawn potworów: liczba `(3 + floor * 2).min(18)`, kafle `Floor`, nie na graczu,
@@ -178,9 +180,10 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   `Floor`, nie na graczu/schodach/itemach/innych potworach, w odległości
   Chebysheva ≥ 10 (relaks do 6 na mikro-mapach). Pozycję i gatunek losuje osobny,
   serializowany strumień `doom_rng` = `floor_seed ^ 0xD00D_5EED_D00D_5EED`, więc
-  determinizm i ciągłość po `load` są zachowane. `new_with`/`load_floor` startują
-  pełny zegar; zakładka Statusy pokazuje pierwszą linię `Zagłada: N tur` /
-  `Zagłada nadeszła`.
+  determinizm i ciągłość po `load` są zachowane. Przyzwane potwory startują
+  w `AiState::Chase` z `target = player.pos` (realnie gonią, a nie czekają
+  obudzone). `new_with`/`load_floor` startują pełny zegar; zakładka Statusy
+  pokazuje pierwszą linię `Zagłada: N tur` / `Zagłada nadeszła`.
 - Procgen: nieparzyste piętra BSP, parzyste cellular automata. Po generacji
   następuje jednoprzebiegowe łączenie komponentów L-korytarzami oraz walidacja:
   flood fill od gracza, dokładnie jedna `StairsDown`, minimum 25% podłogi,
@@ -201,10 +204,10 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   gracza (jedna komponenta, dokładnie jedne schody) — przy porażce pełny revert
   i kolejny kandydat (maks. 24). `World::populate_floor` dokłada loot z puli
   itemów (biom + piętro) i strażników z puli potworów biomu; kolejność: procgen
-  → vaulty → loot → itemy (bez kafli vaulta) → potwory (bez lootu/strażników/
-  itemów) → strażnicy → boss/miniboss. `VaultPlacement.tiles` niesie cały
-  prostokąt prefabu, więc elita nie staje na kaflach vaulta. Jeden vault na
-  piętro; zapis bez zmian.
+  → vaulty → loot → itemy (bez całego prostokąta vaulta) → potwory (bez lootu/
+  strażników/itemów) → strażnicy → boss/miniboss. `VaultPlacement.tiles` niesie
+  cały prostokąt prefabu, więc ani elita, ani zwykły item nie staje na kaflach
+  vaulta. Jeden vault na piętro; zapis bez zmian.
 - FOV: `map::visible_tiles(map, origin, radius) -> Vec<bool>` jest czystą
   funkcją (bez mutacji mapy), używaną zarówno przez `Map::compute_fov`, jak i
   przez percepcję potworów. `compute_fov` jedynie kopiuje wynik do masek

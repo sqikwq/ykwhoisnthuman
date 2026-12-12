@@ -52,12 +52,13 @@ pub fn render(frame: &mut Frame, app: &App) {
         }
     }
 
-    // The upgrade overlay sits above both the gameplay screen and the death
-    // screen so a player can spend insights either way.
+    // The bestiary is a read-only overlay drawn above the normal HUD.
     if app.bestiary_open {
         bestiary::render(frame, area, app);
     }
 
+    // The upgrade overlay sits above both the gameplay screen and the death
+    // screen so a player can spend insights either way.
     if app.upgrades_open {
         meta::render(frame, area, app);
     }

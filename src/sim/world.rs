@@ -12,7 +12,7 @@ use crate::sim::action::Action;
 use crate::sim::ai::{self, AiContext, Decision};
 use crate::sim::biome::BiomeId;
 use crate::sim::combat;
-use crate::sim::entity::Monster;
+use crate::sim::entity::{AiState, Monster};
 use crate::sim::event::Event;
 use crate::sim::item::{Equipment, GroundItem, InvItem, Slot};
 use crate::sim::map::{FOV_RADIUS, Map, Tile};
@@ -34,7 +34,10 @@ const PLAYER_DEFENSE: i32 = 2;
 /// Maximum number of items the player may carry.
 pub const INVENTORY_MAX: usize = 20;
 /// Salt for the independent combat RNG stream.
-const COMBAT_SEED_SALT: u64 = 0x9E37_79B9_7F4A_7C15;
+///
+/// Odd and disjoint from `procgen::GOLDEN` and every other stream salt, so the
+/// combat stream never coincides with the floor seed or the spawn streams.
+const COMBAT_SEED_SALT: u64 = 0xC0B1_7A11_5EED_1E55;
 /// Salt for the independent monster-spawn RNG stream.
 const SPAWN_SEED_SALT: u64 = 0x5EED_5EED_5EED_5EED;
 /// Salt for the independent vault-guard RNG stream.
@@ -439,7 +442,12 @@ impl World {
         };
 
         let template = pick_template(&mut self.doom_rng, floor, biome);
-        self.monsters.push(Monster::new(template, pos));
+        let mut monster = Monster::new(template, pos);
+        // Doom monsters arrive already hunting the hero instead of waking up
+        // later, which is what makes the clock a real threat.
+        monster.state = AiState::Chase;
+        monster.target = Some(player);
+        self.monsters.push(monster);
         events.push(Event::DoomSpawn {
             monster: template.name.as_str(),
         });
@@ -755,7 +763,7 @@ impl World {
         events.push(Event::ItemUnequipped { display_name, slot });
     }
 
-    /// Teleports the player to a random walkable tile.
+    /// Teleports the player to a random walkable tile that is free of monsters.
     fn blink(&mut self) {
         let mut walkable = Vec::new();
 
@@ -763,7 +771,9 @@ impl World {
             for x in 0..i32::from(self.map.width()) {
                 let point = Point::new(x, y);
 
-                if self.map.is_walkable(point) {
+                if self.map.is_walkable(point)
+                    && !self.monsters.iter().any(|monster| monster.pos == point)
+                {
                     walkable.push(point);
                 }
             }
@@ -985,7 +995,12 @@ fn populate_floor(
     let mut blocked = loot;
     blocked.extend(&guards);
 
-    let items = spawn::spawn_items(seed, floor, biome, map, player, &blocked);
+    // Regular loot keeps clear of the whole prefab rectangle, not just its loot
+    // and guard tiles, so nothing spills into the vault interior.
+    let mut item_blocked = blocked.clone();
+    item_blocked.extend(&vault_tiles);
+
+    let items = spawn::spawn_items(seed, floor, biome, map, player, &item_blocked);
     blocked.extend(items.iter().map(|item| item.pos));
     ground.extend(items);
 
@@ -1797,11 +1812,15 @@ mod tests {
 
         assert_eq!(world.monsters.len(), 1);
         assert_eq!(world.monsters[0].name(), spawned);
+        assert_eq!(world.monsters[0].state, AiState::Chase);
+        assert_eq!(world.monsters[0].target, Some(world.player.pos));
         assert!(!world.monsters[0].template.boss);
         assert!(!world.monsters[0].template.miniboss);
         assert_eq!(world.map.get(world.monsters[0].pos), Some(Tile::Floor));
+        // The summoned monster chases on the very same turn, so it may already
+        // be one step closer than the spawn clearance.
         assert!(
-            world.monsters[0].pos.chebyshev(world.player.pos) >= DOOM_SPAWN_MIN_DISTANCE,
+            world.monsters[0].pos.chebyshev(world.player.pos) >= DOOM_SPAWN_MIN_DISTANCE - 1,
             "doom spawn was only {} away",
             world.monsters[0].pos.chebyshev(world.player.pos)
         );
@@ -1867,6 +1886,53 @@ mod tests {
 
         assert!(relaxed.chebyshev(Point::new(1, 1)) >= DOOM_SPAWN_RELAXED_DISTANCE);
         assert!(relaxed.chebyshev(Point::new(1, 1)) < DOOM_SPAWN_MIN_DISTANCE);
+    }
+
+    #[test]
+    fn doom_monsters_chase_the_player() {
+        let mut world = world_from_map(open_map(40), Point::new(2, 2));
+        world.turn = 24;
+        world.doom_turns = 1;
+        world.doom_started = false;
+
+        let events = world.step(Action::Wait);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::DoomSpawn { .. })),
+            "the doom clock must summon a monster"
+        );
+
+        let monster = world.monsters.first().expect("doom monster");
+        assert_eq!(monster.state, AiState::Chase);
+        assert_eq!(monster.target, Some(world.player.pos));
+
+        let initial = monster.pos.chebyshev(world.player.pos);
+        let mut previous = initial;
+
+        // The player only waits, so every reduction in distance comes from the
+        // monster's own chase.
+        for _ in 0..40 {
+            world.step(Action::Wait);
+
+            let monster = world.monsters.first().expect("doom monster stays alive");
+            let distance = monster.pos.chebyshev(world.player.pos);
+
+            assert!(
+                distance <= previous,
+                "doom monster backed off from {previous} to {distance}"
+            );
+            previous = distance;
+
+            if distance <= 1 {
+                break;
+            }
+        }
+
+        assert!(
+            previous < initial,
+            "doom monster never closed the distance (still {previous} of {initial})"
+        );
     }
 
     #[test]
@@ -2241,6 +2307,71 @@ mod tests {
     }
 
     #[test]
+    fn regular_items_never_land_on_vault_tiles() {
+        let mut saw_vault = false;
+        let mut saw_loot = false;
+
+        for seed in 0..100 {
+            let mut world = World::new(seed);
+
+            for floor in 2..=6 {
+                world.load_floor(floor);
+
+                // Reproduce the vault placement on a fresh copy of the same
+                // floor, so the test can name every prefab tile.
+                let mut generated = procgen::generate(seed, floor);
+                let stairs = find_stairs(&generated.map).expect("floor has stairs");
+                let Some(placement) = vault::place_vault(
+                    seed,
+                    floor,
+                    BiomeId::for_floor(floor),
+                    &mut generated.map,
+                    generated.player_start,
+                    stairs,
+                ) else {
+                    continue;
+                };
+
+                saw_vault = true;
+
+                for item in &world.ground {
+                    if placement.tiles.contains(&item.pos) {
+                        assert!(
+                            placement.loot.contains(&item.pos),
+                            "seed {seed} floor {floor}: regular item `{}` stands on a vault tile {}",
+                            item.template_id,
+                            item.pos
+                        );
+                    }
+                }
+
+                let vault_items = world
+                    .ground
+                    .iter()
+                    .filter(|item| placement.tiles.contains(&item.pos))
+                    .count();
+
+                assert_eq!(
+                    vault_items,
+                    placement.loot.len(),
+                    "seed {seed} floor {floor}: vault holds regular loot"
+                );
+
+                for loot in &placement.loot {
+                    assert!(
+                        world.ground.iter().any(|item| item.pos == *loot),
+                        "seed {seed} floor {floor}: vault loot at {loot} disappeared"
+                    );
+                    saw_loot = true;
+                }
+            }
+        }
+
+        assert!(saw_vault, "no seed placed a vault");
+        assert!(saw_loot, "vaults never carried loot");
+    }
+
+    #[test]
     fn bosses_spawn_on_every_third_floor_with_rotating_identities() {
         // Floor three starts the rotation with the scorched boss, floor six has
         // the forge titan, and floor nine the crypt lich.
@@ -2337,6 +2468,36 @@ mod tests {
 
         assert!(with > 0, "no crypts floor spawned a miniboss");
         assert!(without > 0, "every crypts floor spawned a miniboss");
+    }
+
+    #[test]
+    fn miniboss_rate_stays_near_fifteen_percent() {
+        // Floors 2 and 4 are miniboss-eligible and are not boss floors. The
+        // elite spawner is exercised directly on a fixed open map so the roll,
+        // not procgen cost, drives the sample.
+        let map = open_map(40);
+        let player = Point::new(2, 2);
+        let mut eligible = 0u32;
+        let mut with_miniboss = 0u32;
+
+        for seed in 0..1000 {
+            for floor in [2u32, 4] {
+                eligible += 1;
+
+                let elite = spawn_elite(seed, floor, BiomeId::for_floor(floor), &map, player, &[]);
+
+                if elite.iter().any(|monster| monster.template.miniboss) {
+                    with_miniboss += 1;
+                }
+            }
+        }
+
+        let percent = f64::from(with_miniboss) * 100.0 / f64::from(eligible);
+
+        assert!(
+            (8.0..=22.0).contains(&percent),
+            "miniboss rate was {percent:.1}% ({with_miniboss}/{eligible})"
+        );
     }
 
     #[test]
@@ -2766,6 +2927,46 @@ mod tests {
         assert!(world.map.is_walkable(world.player.pos));
         assert_eq!(world.turn, 1);
         assert!(world.player.inventory.is_empty());
+    }
+
+    #[test]
+    fn blink_never_lands_on_a_monster() {
+        // Every free tile of a tiny room is occupied: blink must stay put.
+        let mut world = room_world(Point::new(2, 2), Tile::Floor);
+
+        for y in 1..4 {
+            for x in 1..4 {
+                let point = Point::new(x, y);
+
+                if point != world.player.pos {
+                    world.monsters.push(Monster::new(template("rat"), point));
+                }
+            }
+        }
+
+        let before = world.player.pos;
+        world.blink();
+        assert_eq!(world.player.pos, before);
+
+        // On an open map repeated blinks never share a tile with a monster.
+        let mut world = world_from_map(open_map(20), Point::new(2, 2));
+
+        for point in [Point::new(5, 5), Point::new(6, 6), Point::new(7, 7)] {
+            world.monsters.push(Monster::new(template("rat"), point));
+        }
+
+        for _ in 0..200 {
+            world.blink();
+
+            assert!(
+                world
+                    .monsters
+                    .iter()
+                    .all(|monster| monster.pos != world.player.pos),
+                "blink landed on a monster at {}",
+                world.player.pos
+            );
+        }
     }
 
     #[test]
