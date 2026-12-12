@@ -39,6 +39,8 @@ const COMBAT_SEED_SALT: u64 = 0x9E37_79B9_7F4A_7C15;
 const SPAWN_SEED_SALT: u64 = 0x5EED_5EED_5EED_5EED;
 /// Salt for the independent vault-guard RNG stream.
 const VAULT_GUARD_SEED_SALT: u64 = 0x6A17_5EED_6A17_5EED;
+/// Salt for the independent boss/miniboss RNG stream.
+const BOSS_SEED_SALT: u64 = 0xB055_5EED_B055_5EED;
 /// Salt for the deterministic potion/scroll disguise assignment.
 const DISGUISE_SEED_SALT: u64 = 0xD15C_0D15_C0DE_5EED;
 /// Base number of monsters on floor one.
@@ -49,6 +51,18 @@ const SPAWN_PER_FLOOR: u32 = 2;
 const SPAWN_MAX: u32 = 18;
 /// Preferred minimum Chebyshev distance between the player start and a spawn.
 const SPAWN_MIN_DISTANCE: i32 = 10;
+/// Every this many floors, the biome boss spawns in addition to the regular pool.
+const BOSS_FLOOR_PERIOD: u32 = 3;
+/// Preferred boss clearance from the player start.
+const BOSS_MIN_DISTANCE: i32 = 12;
+/// Relaxed clearance for a boss on tiny maps.
+const BOSS_RELAXED_DISTANCE: i32 = 8;
+/// Shallowest floor that may host a miniboss.
+const ELITE_MIN_FLOOR: u32 = 2;
+/// Chance of a miniboss on a non-boss floor, in percent.
+const MINIBOSS_CHANCE_PERCENT: u8 = 15;
+/// Preferred miniboss clearance from the player start.
+const MINIBOSS_MIN_DISTANCE: i32 = 10;
 
 /// Player state on the current floor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -500,6 +514,7 @@ impl World {
         };
 
         let display_name = self.display_name(template_id);
+        let cursed = template.cursed;
         let previous = self.player.equipment.get(slot);
         self.player.equipment.set(slot, Some(template_id));
 
@@ -512,7 +527,11 @@ impl World {
         }
 
         self.player.hp = self.player.hp.min(self.player.max_hp_total());
-        events.push(Event::ItemEquipped { display_name, slot });
+        events.push(Event::ItemEquipped {
+            display_name,
+            slot,
+            cursed,
+        });
 
         true
     }
@@ -723,6 +742,7 @@ impl World {
             self.monsters[index].template.defense,
         );
         let name = self.monsters[index].name();
+        let id = self.monsters[index].template.id.as_str();
         self.monsters[index].hp -= damage;
         events.push(Event::PlayerHit {
             monster: name,
@@ -734,7 +754,7 @@ impl World {
             self.xp = self.xp.saturating_add(self.monsters[index].template.xp);
             self.monsters.remove(index);
             self.kills = self.kills.saturating_add(1);
-            events.push(Event::MonsterKilled { monster: name });
+            events.push(Event::MonsterKilled { monster: name, id });
         }
     }
 
@@ -830,7 +850,9 @@ impl World {
 /// 3. the regular item spawn skips every vault tile;
 /// 4. the regular monster spawn skips loot, guards, and items;
 /// 5. vault guards are appended last, so placing a vault never shifts the
-///    regular monster stream.
+///    regular monster stream;
+/// 6. the boss or miniboss is appended after the guards from its own stream, so
+///    elites never shift the regular or guard streams either.
 fn populate_floor(
     seed: u64,
     floor: u32,
@@ -841,9 +863,13 @@ fn populate_floor(
     let placement = find_stairs(map)
         .and_then(|stairs| vault::place_vault(seed, floor, biome, map, player, stairs));
 
-    let (loot, guards) = match &placement {
-        Some(placement) => (placement.loot.clone(), placement.guards.clone()),
-        None => (Vec::new(), Vec::new()),
+    let (loot, guards, vault_tiles) = match &placement {
+        Some(placement) => (
+            placement.loot.clone(),
+            placement.guards.clone(),
+            placement.tiles.clone(),
+        ),
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
 
     let mut ground = spawn::spawn_vault_loot(seed, floor, biome, &loot);
@@ -856,6 +882,14 @@ fn populate_floor(
 
     let mut monsters = spawn_monsters(seed, floor, map, player, &blocked);
     monsters.extend(spawn_guards(seed, floor, biome, &guards));
+
+    // Elites avoid every tile already taken by loot, items, guards, or other
+    // monsters, plus the whole vault rectangle.
+    let mut elite_blocked = blocked;
+    elite_blocked.extend(vault_tiles);
+    elite_blocked.extend(monsters.iter().map(|monster| monster.pos));
+
+    monsters.extend(spawn_elite(seed, floor, biome, map, player, &elite_blocked));
 
     (ground, monsters)
 }
@@ -881,6 +915,139 @@ fn spawn_guards(seed: u64, floor: u32, biome: BiomeId, positions: &[Point]) -> V
         .iter()
         .map(|&pos| Monster::new(pick_template(&mut rng, floor, biome), pos))
         .collect()
+}
+
+/// Adds the floor's boss or miniboss, if this floor has one.
+///
+/// Bosses are guaranteed on every floor divisible by [`BOSS_FLOOR_PERIOD`];
+/// other floors from [`ELITE_MIN_FLOOR`] up roll a [`MINIBOSS_CHANCE_PERCENT`]
+/// chance. The elite draws from its own stream (`floor_seed ^ BOSS_SEED_SALT`),
+/// so it never shifts the regular spawn or the vault guards.
+fn spawn_elite(
+    seed: u64,
+    floor: u32,
+    biome: BiomeId,
+    map: &Map,
+    player: Point,
+    blocked: &[Point],
+) -> Vec<Monster> {
+    let mut rng = GameRng::new(procgen::floor_seed(seed, floor) ^ BOSS_SEED_SALT);
+
+    let (elite, min_distance) = if floor % BOSS_FLOOR_PERIOD == 0 {
+        match pick_boss(floor) {
+            Some(boss) => (boss, BOSS_MIN_DISTANCE),
+            None => return Vec::new(),
+        }
+    } else if floor >= ELITE_MIN_FLOOR && rng.chance(MINIBOSS_CHANCE_PERCENT) {
+        let pool: Vec<&'static content::MonsterTemplate> = content::biome(biome)
+            .minibosses
+            .iter()
+            .filter_map(|id| content::monster(id))
+            .collect();
+
+        if pool.is_empty() {
+            return Vec::new();
+        }
+
+        let index = rng.range(0, pool.len() as i32) as usize;
+        (pool[index], MINIBOSS_MIN_DISTANCE)
+    } else {
+        return Vec::new();
+    };
+
+    let Some(pos) = pick_elite_tile(&mut rng, map, player, blocked, min_distance) else {
+        return Vec::new();
+    };
+
+    vec![Monster::new(elite, pos)]
+}
+
+/// Returns every biome's boss in [`BiomeId::ALL`] order.
+///
+/// Validation guarantees that a declared boss exists and carries the `boss`
+/// flag, so this only skips biomes without one.
+fn boss_roster() -> Vec<&'static content::MonsterTemplate> {
+    BiomeId::ALL
+        .iter()
+        .filter_map(|biome| {
+            content::biome(*biome)
+                .boss
+                .as_deref()
+                .and_then(content::monster)
+        })
+        .collect()
+}
+
+/// Picks the boss guarding `floor`, which must be a boss floor.
+///
+/// The rotation starts at the biome owning the first boss floor and then walks
+/// [`BiomeId::ALL`], so every authored boss appears in turn. A strict
+/// "biome of this floor" lookup would leave the crypt lich unreachable: the
+/// two-floor biome cycle (1–2 crypts, 3–4 scorched, 5–6 forges, …) never
+/// aligns the crypts with a multiple of three.
+fn pick_boss(floor: u32) -> Option<&'static content::MonsterTemplate> {
+    let roster = boss_roster();
+
+    if roster.is_empty() {
+        return None;
+    }
+
+    let first = BiomeId::ALL
+        .iter()
+        .position(|biome| *biome == BiomeId::for_floor(BOSS_FLOOR_PERIOD))
+        .unwrap_or(0);
+    let step = usize::try_from(floor / BOSS_FLOOR_PERIOD)
+        .ok()?
+        .saturating_sub(1);
+
+    Some(roster[(first + step) % roster.len()])
+}
+
+/// Picks a free floor tile for an elite, preferring `min_distance` clearance.
+///
+/// Tiny maps fall back to [`BOSS_RELAXED_DISTANCE`]; a floor without any tile
+/// that far from the start gets no elite at all.
+fn pick_elite_tile(
+    rng: &mut GameRng,
+    map: &Map,
+    player: Point,
+    blocked: &[Point],
+    min_distance: i32,
+) -> Option<Point> {
+    let mut preferred = Vec::new();
+    let mut relaxed = Vec::new();
+
+    for y in 0..i32::from(map.height()) {
+        for x in 0..i32::from(map.width()) {
+            let point = Point::new(x, y);
+
+            // Plain floor already excludes the stairs and vault walls.
+            if map.get(point) != Some(Tile::Floor) || point == player || blocked.contains(&point) {
+                continue;
+            }
+
+            let distance = point.chebyshev(player);
+
+            if distance >= min_distance {
+                preferred.push(point);
+            } else if distance >= BOSS_RELAXED_DISTANCE {
+                relaxed.push(point);
+            }
+        }
+    }
+
+    let pool = if preferred.is_empty() {
+        relaxed
+    } else {
+        preferred
+    };
+
+    if pool.is_empty() {
+        return None;
+    }
+
+    let index = rng.range(0, pool.len() as i32) as usize;
+    Some(pool[index])
 }
 
 /// Builds the monsters for `floor` from an independent spawn RNG stream.
@@ -1227,15 +1394,16 @@ mod tests {
     fn assert_valid_spawn(world: &World) {
         let base = spawn_spec(world.floor);
 
-        // One vault can add a guard on top of the regular spawn.
+        // One vault can add a guard and one elite (boss or miniboss) can join
+        // the regular spawn.
         assert!(
-            world.monsters.len() >= base && world.monsters.len() <= base + vault_guard_max(),
+            world.monsters.len() >= base && world.monsters.len() <= base + vault_guard_max() + 1,
             "seed {} floor {} spawned {} monsters (base {base})",
             world.seed,
             world.floor,
             world.monsters.len()
         );
-        assert!(world.monsters.len() <= SPAWN_MAX as usize + vault_guard_max());
+        assert!(world.monsters.len() <= SPAWN_MAX as usize + vault_guard_max() + 1);
 
         let mut seen = HashSet::new();
 
@@ -1267,27 +1435,63 @@ mod tests {
                 world.floor,
                 monster.pos
             );
-            // Regular spawns keep ten tiles; vault guards keep the vault's
-            // three-tile clearance from the start.
-            assert!(
-                monster.pos.chebyshev(world.player.pos) >= 3,
-                "seed {} floor {}: monster only {} away",
-                world.seed,
-                world.floor,
-                monster.pos.chebyshev(world.player.pos)
-            );
             assert_eq!(monster.hp, monster.template.hp);
             assert_eq!(monster.state, AiState::Asleep);
-            assert!(
-                content::biome(world.biome()).monsters.iter().any(|spawn| {
-                    spawn.id == monster.template.id && spawn.min_floor <= world.floor
-                }),
-                "seed {} floor {}: monster `{}` is outside the `{}` pool",
-                world.seed,
-                world.floor,
-                monster.template.id,
-                world.biome().id()
-            );
+
+            if monster.template.boss || monster.template.miniboss {
+                let declared = if monster.template.boss {
+                    boss_roster()
+                        .iter()
+                        .any(|boss| boss.id == monster.template.id)
+                } else {
+                    content::biome(world.biome())
+                        .minibosses
+                        .iter()
+                        .any(|id| id == &monster.template.id)
+                };
+
+                assert!(
+                    declared,
+                    "seed {} floor {}: elite `{}` is not declared by the content",
+                    world.seed, world.floor, monster.template.id
+                );
+                assert!(
+                    !monster.template.boss || world.floor % BOSS_FLOOR_PERIOD == 0,
+                    "seed {} floor {}: a boss spawned off its boss floor",
+                    world.seed,
+                    world.floor
+                );
+                // Bosses keep twelve tiles, minibosses ten; tiny maps relax to
+                // the shared fallback distance.
+                assert!(
+                    monster.pos.chebyshev(world.player.pos) >= BOSS_RELAXED_DISTANCE,
+                    "seed {} floor {}: elite `{}` only {} away",
+                    world.seed,
+                    world.floor,
+                    monster.template.id,
+                    monster.pos.chebyshev(world.player.pos)
+                );
+            } else {
+                // Regular spawns keep ten tiles; vault guards keep the vault's
+                // three-tile clearance from the start.
+                assert!(
+                    monster.pos.chebyshev(world.player.pos) >= 3,
+                    "seed {} floor {}: monster only {} away",
+                    world.seed,
+                    world.floor,
+                    monster.pos.chebyshev(world.player.pos)
+                );
+                assert!(
+                    content::biome(world.biome()).monsters.iter().any(|spawn| {
+                        spawn.id == monster.template.id && spawn.min_floor <= world.floor
+                    }),
+                    "seed {} floor {}: monster `{}` is outside the `{}` pool",
+                    world.seed,
+                    world.floor,
+                    monster.template.id,
+                    world.biome().id()
+                );
+            }
         }
     }
 
@@ -1446,7 +1650,7 @@ mod tests {
         assert_eq!(world.kills, 1);
         assert_eq!(world.xp, template("rat").xp);
         assert!(events.iter().any(
-            |event| matches!(event, Event::MonsterKilled { monster } if *monster == "Szczur")
+            |event| matches!(event, Event::MonsterKilled { monster, .. } if *monster == "Szczur")
         ));
     }
 
@@ -1562,7 +1766,11 @@ mod tests {
             assert_eq!(world.biome(), BiomeId::Scorched);
             assert_valid_spawn(&world);
 
-            for monster in &world.monsters {
+            for monster in world
+                .monsters
+                .iter()
+                .filter(|monster| !monster.template.boss && !monster.template.miniboss)
+            {
                 assert!(
                     matches!(monster.template.id.as_str(), "hound" | "cultist" | "ghoul"),
                     "seed {seed}: scorched floor spawned `{}`",
@@ -1580,7 +1788,11 @@ mod tests {
             assert_eq!(world.biome(), BiomeId::Forges);
             assert_valid_spawn(&world);
 
-            for monster in &world.monsters {
+            for monster in world
+                .monsters
+                .iter()
+                .filter(|monster| !monster.template.boss && !monster.template.miniboss)
+            {
                 assert!(
                     matches!(monster.template.id.as_str(), "golem" | "skeleton" | "hound"),
                     "seed {seed}: forge floor spawned `{}`",
@@ -1656,12 +1868,184 @@ mod tests {
             let mut world = World::new(seed);
             world.load_floor(5);
 
+            let regular = world
+                .monsters
+                .iter()
+                .filter(|monster| !monster.template.boss && !monster.template.miniboss)
+                .count();
+
             saw_extra_loot |= world.ground.len() > spawn::item_count(5) as usize;
-            saw_guard |= world.monsters.len() > spawn_spec(5);
+            saw_guard |= regular > spawn_spec(5);
         }
 
         assert!(saw_extra_loot, "no forge floor received vault loot");
         assert!(saw_guard, "no forge floor received a vault guard");
+    }
+
+    #[test]
+    fn bosses_spawn_on_every_third_floor_with_rotating_identities() {
+        // Floor three starts the rotation with the scorched boss, floor six has
+        // the forge titan, and floor nine the crypt lich.
+        let expected = ["ash_wyrm", "forge_titan", "crypt_lich"];
+
+        for seed in 0..50 {
+            let mut world = World::new(seed);
+
+            for (index, floor) in [3u32, 6, 9].into_iter().enumerate() {
+                world.load_floor(floor);
+                let bosses: Vec<&Monster> = world
+                    .monsters
+                    .iter()
+                    .filter(|monster| monster.template.boss)
+                    .collect();
+
+                assert_eq!(
+                    bosses.len(),
+                    1,
+                    "seed {seed} floor {floor}: expected exactly one boss"
+                );
+
+                let boss = bosses[0];
+                assert_eq!(
+                    boss.template.id, expected[index],
+                    "seed {seed} floor {floor}: unexpected boss"
+                );
+                assert_eq!(boss.template.flee_hp_percent, 0);
+                assert_eq!(boss.hp, boss.template.hp);
+                assert!(
+                    boss.pos.chebyshev(world.player.pos) >= BOSS_MIN_DISTANCE,
+                    "seed {seed} floor {floor}: boss only {} away",
+                    boss.pos.chebyshev(world.player.pos)
+                );
+                assert_valid_spawn(&world);
+            }
+        }
+    }
+
+    #[test]
+    fn floors_one_and_two_never_host_a_boss() {
+        for seed in 0..100 {
+            let mut world = World::new(seed);
+            assert!(
+                world.monsters.iter().all(|monster| !monster.template.boss),
+                "seed {seed}: floor one spawned a boss"
+            );
+
+            world.load_floor(2);
+            assert!(
+                world.monsters.iter().all(|monster| !monster.template.boss),
+                "seed {seed}: floor two spawned a boss"
+            );
+        }
+    }
+
+    #[test]
+    fn some_floors_get_a_miniboss_and_some_do_not() {
+        let mut with = 0;
+        let mut without = 0;
+
+        for seed in 0..100 {
+            let mut world = World::new(seed);
+            world.load_floor(2);
+
+            let minibosses: Vec<&Monster> = world
+                .monsters
+                .iter()
+                .filter(|monster| monster.template.miniboss)
+                .collect();
+
+            for miniboss in &minibosses {
+                assert!(
+                    content::biome(world.biome())
+                        .minibosses
+                        .iter()
+                        .any(|id| id == &miniboss.template.id),
+                    "seed {seed}: miniboss `{}` is not declared by the crypts",
+                    miniboss.template.id
+                );
+                assert!(
+                    miniboss.pos.chebyshev(world.player.pos) >= MINIBOSS_MIN_DISTANCE,
+                    "seed {seed}: miniboss only {} away",
+                    miniboss.pos.chebyshev(world.player.pos)
+                );
+            }
+
+            if minibosses.is_empty() {
+                without += 1;
+            } else {
+                with += 1;
+            }
+        }
+
+        assert!(with > 0, "no crypts floor spawned a miniboss");
+        assert!(without > 0, "every crypts floor spawned a miniboss");
+    }
+
+    #[test]
+    fn elite_tiles_respect_blocked_cells_and_clearance() {
+        let map = open_map(40);
+        let player = Point::new(2, 2);
+        let blocked = vec![Point::new(39, 39), Point::new(38, 38)];
+
+        for _ in 0..10 {
+            let pos = pick_elite_tile(&mut GameRng::new(11), &map, player, &blocked, 20)
+                .expect("a tile far enough away exists");
+
+            assert_eq!(map.get(pos), Some(Tile::Floor));
+            assert_ne!(pos, player);
+            assert!(!blocked.contains(&pos));
+            assert!(pos.chebyshev(player) >= 20);
+        }
+    }
+
+    #[test]
+    fn tiny_maps_relax_the_elite_clearance() {
+        // Interior spans 1..=10, so the best clearance from (1, 1) is nine.
+        let map = open_map(12);
+        let player = Point::new(1, 1);
+        let pos = pick_elite_tile(&mut GameRng::new(3), &map, player, &[], BOSS_MIN_DISTANCE)
+            .expect("a relaxed tile exists");
+
+        assert!(pos.chebyshev(player) >= BOSS_RELAXED_DISTANCE);
+        assert!(pos.chebyshev(player) < BOSS_MIN_DISTANCE);
+    }
+
+    #[test]
+    fn thousand_seeds_spawn_valid_elites_on_nine_floors() {
+        for seed in 0..1000 {
+            let mut world = World::new(seed);
+
+            for floor in 1..=9 {
+                if floor > 1 {
+                    world.load_floor(floor);
+                }
+
+                assert_valid_spawn(&world);
+
+                let bosses = world
+                    .monsters
+                    .iter()
+                    .filter(|monster| monster.template.boss)
+                    .count();
+                let minibosses = world
+                    .monsters
+                    .iter()
+                    .filter(|monster| monster.template.miniboss)
+                    .count();
+
+                if floor % 3 == 0 {
+                    assert_eq!(bosses, 1, "seed {seed} floor {floor}");
+                } else {
+                    assert_eq!(bosses, 0, "seed {seed} floor {floor}");
+                }
+
+                assert!(minibosses <= 1, "seed {seed} floor {floor}");
+                assert!(
+                    floor >= 2 || minibosses == 0,
+                    "seed {seed} floor one spawned a miniboss"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1789,8 +2173,8 @@ mod tests {
         assert!(world.player.inventory.is_empty());
         assert!(events.iter().any(|event| matches!(
             event,
-            Event::ItemEquipped { display_name, slot }
-                if display_name == "Rdzawy miecz" && *slot == Slot::Weapon
+            Event::ItemEquipped { display_name, slot, cursed }
+                if display_name == "Rdzawy miecz" && *slot == Slot::Weapon && !cursed
         )));
     }
 
@@ -1836,6 +2220,75 @@ mod tests {
         assert_eq!(world.player.inventory.len(), length);
         assert_eq!(world.player.equipment.get(Slot::Weapon), Some("war_axe"));
         assert_eq!(world.player.inventory[0].template_id, "rusty_sword");
+    }
+
+    #[test]
+    fn cursed_gear_applies_its_tradeoff_and_clamps_hp() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        let base_attack = world.player.attack_total();
+        let base_defense = world.player.defense_total();
+
+        world.player.inventory.push(InvItem {
+            template_id: "cursed_blade",
+        });
+        let events = world.step(Action::Equip(0));
+
+        assert_eq!(world.player.attack_total(), base_attack + 3);
+        assert_eq!(world.player.defense_total(), base_defense - 2);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::ItemEquipped { cursed: true, .. }))
+        );
+
+        // The ash armour trades maximum hit points for defense.
+        world.player.inventory.push(InvItem {
+            template_id: "ash_armor",
+        });
+        world.step(Action::Equip(0));
+
+        assert_eq!(world.player.defense_total(), base_defense);
+        assert_eq!(world.player.max_hp_total(), world.player.max_hp - 5);
+        assert!(world.player.hp <= world.player.max_hp_total());
+
+        // Removing it raises the cap without magically healing the hero.
+        let hp = world.player.hp;
+        world.step(Action::Unequip(Slot::Armor));
+
+        assert_eq!(world.player.max_hp_total(), world.player.max_hp);
+        assert_eq!(world.player.hp, hp);
+    }
+
+    #[test]
+    fn a_cursed_pickup_and_equip_do_not_corrupt_the_run() {
+        let mut world = world_from_map(open_map(12), Point::new(2, 2));
+        world.ground.push(GroundItem {
+            pos: world.player.pos,
+            template_id: "greed_ring",
+        });
+
+        let picked = world.step(Action::Pickup);
+
+        assert!(
+            picked
+                .iter()
+                .any(|event| matches!(event, Event::ItemPicked { .. }))
+        );
+        assert_eq!(world.player.inventory.len(), 1);
+
+        let base_attack = world.player.attack_total();
+        let equipped = world.step(Action::Equip(0));
+
+        assert_eq!(world.player.attack_total(), base_attack + 2);
+        assert!(equipped.iter().any(|event| matches!(
+            event,
+            Event::ItemEquipped {
+                cursed: true,
+                slot: Slot::Ring,
+                ..
+            }
+        )));
+        assert!(world.ground.is_empty());
     }
 
     #[test]

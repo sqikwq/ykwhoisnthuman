@@ -2,6 +2,9 @@
 #
 # `monsters` is the spawn pool for floors owned by this biome. An entry is
 # eligible when `min_floor <= floor`; `weight` sets the relative chance.
+# `boss` is the single guaranteed spawn on every third floor; `minibosses` are
+# optional extra spawns on other floors (15% chance, from floor 2). Neither may
+# appear in the weighted `monsters` pool.
 # `vaults` lists vault ids from `vaults.toml` that may appear on this biome's
 # floors; the vault must list this biome back in its own `biomes` field.
 
@@ -17,6 +20,8 @@ monsters = [
     { id = "ghoul", weight = 30, min_floor = 2 },
     { id = "cultist", weight = 30, min_floor = 2 },
 ]
+boss = "crypt_lich"
+minibosses = ["skeleton_captain"]
 vaults = ["crypt_ossuary"]
 
 [[biome]]
@@ -30,6 +35,8 @@ monsters = [
     { id = "cultist", weight = 30, min_floor = 3 },
     { id = "ghoul", weight = 25, min_floor = 4 },
 ]
+boss = "ash_wyrm"
+minibosses = ["hound_alpha"]
 vaults = ["scorched_forge"]
 
 [[biome]]
@@ -43,4 +50,6 @@ monsters = [
     { id = "skeleton", weight = 35, min_floor = 5 },
     { id = "hound", weight = 25, min_floor = 6 },
 ]
+boss = "forge_titan"
+minibosses = ["hound_alpha", "skeleton_captain"]
 vaults = ["forge_cache"]

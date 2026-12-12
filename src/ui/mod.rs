@@ -3,6 +3,7 @@
 //! [`render`] is the single entry point. It computes the Preset A layout,
 //! delegates each region to a module, and draws the optional debug overlay.
 
+pub mod bestiary;
 pub mod death_screen;
 pub mod hud;
 pub mod inventory;
@@ -22,7 +23,9 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::app::App;
+use crate::content;
 use crate::sim::status::StatusKind;
+use crate::sim::world::World;
 
 /// Renders the current application state.
 pub fn render(frame: &mut Frame, app: &App) {
@@ -51,6 +54,10 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     // The upgrade overlay sits above both the gameplay screen and the death
     // screen so a player can spend insights either way.
+    if app.bestiary_open {
+        bestiary::render(frame, area, app);
+    }
+
     if app.upgrades_open {
         meta::render(frame, area, app);
     }
@@ -137,6 +144,29 @@ pub(crate) fn fit_text(text: &str, width: usize) -> String {
     let mut fitted: String = text.chars().take(width - 1).collect();
     fitted.push('…');
     fitted
+}
+
+/// Resolves an item name for the inventory overlay, flagging curses.
+///
+/// The suffix is appended before truncation, so cursed gear stays recognisable
+/// even in a narrow row; non-cursed items keep their plain display name.
+pub(crate) fn item_label(world: &World, template_id: &'static str) -> String {
+    let name = world.display_name(template_id);
+
+    match content::item(template_id) {
+        Some(template) if template.cursed => format!("{name} (przeklęty)"),
+        _ => name,
+    }
+}
+
+/// Resolves an item name for the narrow HUD slots, marking curses with `!`.
+pub(crate) fn item_label_compact(world: &World, template_id: &'static str) -> String {
+    let name = world.display_name(template_id);
+
+    match content::item(template_id) {
+        Some(template) if template.cursed => format!("!{name}"),
+        _ => name,
+    }
 }
 
 /// Polish label for a status kind.

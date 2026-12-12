@@ -63,7 +63,7 @@ fn render_equipment(frame: &mut Frame, area: Rect, app: &App) {
 
     let player = &app.world.player;
     let name = |id: Option<&'static str>| match id {
-        Some(id) => app.world.display_name(id),
+        Some(id) => crate::ui::item_label_compact(&app.world, id),
         None => "-".to_owned(),
     };
     let width = usize::from(inner.width);
@@ -250,6 +250,16 @@ mod tests {
 
         assert!(tall.contains("Zabójstwa: 3"), "buffer was: {tall:?}");
         assert!(!short.contains("Zabójstwa"), "buffer was: {short:?}");
+    }
+
+    #[test]
+    fn hud_marks_cursed_gear_with_a_bang() {
+        let mut app = App::new(42, false);
+        app.world.player.equipment.weapon = Some("cursed_blade");
+
+        let text = draw(&app);
+
+        assert!(text.contains("B: !Ostrze"), "buffer was: {text:?}");
     }
 
     #[test]

@@ -5,6 +5,8 @@
 # `min_floor` excludes an item from shallower floors; `weight` is the relative
 # chance used by the item spawner. An optional `biomes` list restricts an item
 # to those biome ids; an empty list means every biome.
+# `cursed` marks a trade-off item: it must then have at least one negative and
+# one positive stat. Curses are only flagged in the UI (no removal mechanic).
 
 [[items]]
 id = "rusty_sword"
@@ -95,6 +97,42 @@ max_hp = 0
 weight = 2
 min_floor = 3
 biomes = ["crypts"]
+
+[[items]]
+id = "cursed_blade"
+name = "Ostrze zgorzkniałego"
+kind = "weapon"
+glyph = ')'
+attack = 3
+defense = -2
+max_hp = 0
+weight = 2
+min_floor = 2
+cursed = true
+
+[[items]]
+id = "ash_armor"
+name = "Zbroja popiołu"
+kind = "armor"
+glyph = '['
+attack = 0
+defense = 2
+max_hp = -5
+weight = 2
+min_floor = 3
+cursed = true
+
+[[items]]
+id = "greed_ring"
+name = "Pierścień chciwości"
+kind = "ring"
+glyph = '='
+attack = 2
+defense = -1
+max_hp = 0
+weight = 1
+min_floor = 4
+cursed = true
 
 [[items]]
 id = "potion_healing"

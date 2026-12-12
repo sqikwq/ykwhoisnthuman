@@ -18,7 +18,16 @@ use crate::sim::skills::SkillId;
 ///
 /// The UI maps these names to palette entries in `ui::theme`, so content never
 /// stores raw hex values.
-pub const MONSTER_COLORS: [&str; 6] = ["rat", "skeleton", "ghoul", "cultist", "hound", "golem"];
+pub const MONSTER_COLORS: [&str; 9] = [
+    "rat", "skeleton", "ghoul", "cultist", "hound", "golem", "lich", "wyrm", "titan",
+];
+
+/// Weakness ids a monster template may declare.
+///
+/// The bestiary reveals the weakness once the player has killed the species
+/// [`WEAKNESS_KILLS`](crate::meta::profile::WEAKNESS_KILLS) times; combat itself
+/// does not consume these ids yet.
+pub const WEAKNESSES: [&str; 5] = ["fire", "silver", "holy", "frost", "acid"];
 
 /// Color names accepted in `biomes.toml` for wall, floor, and accent entries.
 ///
@@ -61,6 +70,18 @@ pub struct MonsterTemplate {
     pub noise_radius: u32,
     /// Symbolic palette name, one of [`MONSTER_COLORS`].
     pub color: String,
+    /// Whether this species is a floor boss: one spawns on every third floor.
+    #[serde(default)]
+    pub boss: bool,
+    /// Whether this species is a miniboss: an optional extra spawn on some floors.
+    #[serde(default)]
+    pub miniboss: bool,
+    /// Optional weakness id, one of [`WEAKNESSES`].
+    #[serde(default)]
+    pub weakness: Option<String>,
+    /// Polish hint shown by the bestiary once the weakness is learned.
+    #[serde(default)]
+    pub weakness_hint: Option<String>,
     /// Optional status the monster can inflict on a successful hit.
     #[serde(default)]
     pub on_hit: Option<OnHit>,
@@ -111,6 +132,12 @@ pub struct BiomeTemplate {
     /// Weighted monster pool for floors owned by this biome.
     #[serde(default)]
     pub monsters: Vec<BiomeMonster>,
+    /// Boss monster id that spawns on every third floor of this biome.
+    #[serde(default)]
+    pub boss: Option<String>,
+    /// Miniboss ids eligible for the optional extra spawn on some floors.
+    #[serde(default)]
+    pub minibosses: Vec<String>,
     /// Reserved vault ids for the M7 vault pass.
     #[serde(default)]
     pub vaults: Vec<String>,
@@ -281,6 +308,12 @@ pub struct ItemTemplate {
     pub defense: i32,
     /// Maximum hit-point bonus while equipped.
     pub max_hp: i32,
+    /// Whether this item trades a penalty for its bonus.
+    ///
+    /// Cursed items must have at least one negative and one positive stat; they
+    /// are only marked in the UI, there is no curse-removal mechanic yet.
+    #[serde(default)]
+    pub cursed: bool,
     /// Effect applied on use; required for potions and scrolls.
     #[serde(default)]
     pub effect: Option<Effect>,
@@ -508,6 +541,35 @@ fn validate_monsters(db: &MonsterDb) {
             monster.id,
             monster.color
         );
+        assert!(
+            !(monster.boss && monster.miniboss),
+            "monster `{}` cannot be both a boss and a miniboss",
+            monster.id
+        );
+
+        match (&monster.weakness, &monster.weakness_hint) {
+            (Some(weakness), Some(hint)) => {
+                assert!(
+                    WEAKNESSES.contains(&weakness.as_str()),
+                    "monster `{}` uses unknown weakness `{weakness}`",
+                    monster.id
+                );
+                assert!(
+                    !hint.is_empty(),
+                    "monster `{}` has an empty weakness hint",
+                    monster.id
+                );
+            }
+            (Some(weakness), None) => panic!(
+                "monster `{}` declares weakness `{weakness}` without a hint",
+                monster.id
+            ),
+            (None, Some(_)) => panic!(
+                "monster `{}` declares a weakness hint without a weakness",
+                monster.id
+            ),
+            (None, None) => {}
+        }
 
         if let Some(on_hit) = &monster.on_hit {
             assert!(
@@ -569,24 +631,42 @@ fn validate(db: &ItemDb) {
             item.id,
             item.glyph
         );
-        assert!(
-            item.attack >= 0,
-            "item `{}` has negative attack {}",
-            item.id,
-            item.attack
-        );
-        assert!(
-            item.defense >= 0,
-            "item `{}` has negative defense {}",
-            item.id,
-            item.defense
-        );
-        assert!(
-            item.max_hp >= 0,
-            "item `{}` has negative max_hp {}",
-            item.id,
-            item.max_hp
-        );
+        let stats = [item.attack, item.defense, item.max_hp];
+        let has_negative = stats.iter().any(|value| *value < 0);
+        let has_positive = stats.iter().any(|value| *value > 0);
+
+        if item.cursed {
+            assert!(
+                has_negative,
+                "cursed item `{}` has no negative stat",
+                item.id
+            );
+            assert!(
+                has_positive,
+                "cursed item `{}` has no positive stat",
+                item.id
+            );
+        } else {
+            assert!(
+                item.attack >= 0,
+                "item `{}` has negative attack {}",
+                item.id,
+                item.attack
+            );
+            assert!(
+                item.defense >= 0,
+                "item `{}` has negative defense {}",
+                item.id,
+                item.defense
+            );
+            assert!(
+                item.max_hp >= 0,
+                "item `{}` has negative max_hp {}",
+                item.id,
+                item.max_hp
+            );
+        }
+
         assert!(item.weight > 0, "item `{}` has zero spawn weight", item.id);
 
         for biome in &item.biomes {
@@ -826,9 +906,12 @@ fn validate_biomes(db: &BiomeDb) {
         );
 
         for spawn in &biome.monsters {
+            let Some(template) = monster(&spawn.id) else {
+                panic!("biome `{}` lists unknown monster `{}`", biome.id, spawn.id);
+            };
             assert!(
-                monster(&spawn.id).is_some(),
-                "biome `{}` lists unknown monster `{}`",
+                !template.boss && !template.miniboss,
+                "biome `{}` spawn pool must not list boss `{}`",
                 biome.id,
                 spawn.id
             );
@@ -843,6 +926,52 @@ fn validate_biomes(db: &BiomeDb) {
                 "biome `{}` monster `{}` has min_floor 0",
                 biome.id,
                 spawn.id
+            );
+        }
+
+        if let Some(boss_id) = &biome.boss {
+            let Some(template) = monster(boss_id) else {
+                panic!("biome `{}` lists unknown boss `{boss_id}`", biome.id);
+            };
+            assert!(
+                template.boss,
+                "biome `{}` boss `{boss_id}` is not marked as a boss",
+                biome.id
+            );
+            assert!(
+                !biome.monsters.iter().any(|spawn| spawn.id == *boss_id),
+                "biome `{}` lists its boss `{boss_id}` in the spawn pool",
+                biome.id
+            );
+        }
+
+        for (index, miniboss_id) in biome.minibosses.iter().enumerate() {
+            assert!(
+                !miniboss_id.is_empty(),
+                "biome `{}` has an empty miniboss id",
+                biome.id
+            );
+            assert!(
+                !biome.minibosses[index + 1..].contains(miniboss_id),
+                "biome `{}` has duplicate miniboss `{miniboss_id}`",
+                biome.id
+            );
+
+            let Some(template) = monster(miniboss_id) else {
+                panic!(
+                    "biome `{}` lists unknown miniboss `{miniboss_id}`",
+                    biome.id
+                );
+            };
+            assert!(
+                template.miniboss,
+                "biome `{}` miniboss `{miniboss_id}` is not marked as a miniboss",
+                biome.id
+            );
+            assert!(
+                !biome.monsters.iter().any(|spawn| spawn.id == *miniboss_id),
+                "biome `{}` lists its miniboss `{miniboss_id}` in the spawn pool",
+                biome.id
             );
         }
 
@@ -868,6 +997,19 @@ fn validate_biomes(db: &BiomeDb) {
                 biome.id
             );
         }
+    }
+
+    let bosses: Vec<&str> = db
+        .biome
+        .iter()
+        .filter_map(|biome| biome.boss.as_deref())
+        .collect();
+
+    for (index, boss) in bosses.iter().enumerate() {
+        assert!(
+            !bosses[index + 1..].contains(boss),
+            "boss `{boss}` is declared by more than one biome"
+        );
     }
 
     for biome_id in BiomeId::ALL {
@@ -1007,16 +1149,108 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalogue_loads_and_contains_the_six_species() {
+    fn catalogue_loads_and_contains_the_eleven_species() {
         let db = monsters();
 
-        assert_eq!(db.monsters.len(), 6);
+        assert_eq!(db.monsters.len(), 11);
 
-        for id in ["rat", "skeleton", "ghoul", "cultist", "hound", "golem"] {
+        for id in [
+            "rat",
+            "skeleton",
+            "ghoul",
+            "cultist",
+            "hound",
+            "golem",
+            "crypt_lich",
+            "ash_wyrm",
+            "forge_titan",
+            "hound_alpha",
+            "skeleton_captain",
+        ] {
             assert!(
                 db.monsters.iter().any(|monster| monster.id == id),
                 "missing monster `{id}`"
             );
+        }
+    }
+
+    #[test]
+    fn boss_and_miniboss_templates_match_the_design() {
+        for (id, name, glyph, stats, xp, noise, color) in [
+            ("crypt_lich", "Lisz Krypty", 'L', (40, 9, 3), 80, 6, "lich"),
+            ("ash_wyrm", "Popielny wąż", 'W', (46, 10, 2), 90, 7, "wyrm"),
+            (
+                "forge_titan",
+                "Tytan Kuźni",
+                'T',
+                (60, 11, 5),
+                110,
+                2,
+                "titan",
+            ),
+        ] {
+            let boss = monster(id).unwrap_or_else(|| panic!("missing boss `{id}`"));
+            assert_eq!(boss.name, name);
+            assert_eq!(boss.glyph, glyph);
+            assert_eq!((boss.hp, boss.attack, boss.defense), stats);
+            assert_eq!(
+                (boss.xp, boss.flee_hp_percent, boss.noise_radius),
+                (xp, 0, noise)
+            );
+            assert_eq!(boss.color, color);
+            assert!(boss.boss);
+            assert!(!boss.miniboss);
+            assert!(boss.weakness.is_some());
+            assert!(boss.weakness_hint.is_some());
+        }
+
+        let lich = monster("crypt_lich").expect("lich exists");
+        assert_eq!(lich.weakness.as_deref(), Some("holy"));
+        assert_eq!(
+            lich.weakness_hint.as_deref(),
+            Some("Święcona stal pali nieumarłych.")
+        );
+
+        let wyrm = monster("ash_wyrm").expect("wyrm exists");
+        assert_eq!(wyrm.weakness.as_deref(), Some("frost"));
+        let on_hit = wyrm.on_hit.as_ref().expect("wyrm bleeds");
+        assert_eq!(on_hit.status, "bleed");
+        assert_eq!((on_hit.chance, on_hit.turns), (35, 2));
+
+        for (id, name, glyph, stats, xp, noise, color, weakness) in [
+            (
+                "hound_alpha",
+                "Ogar alfa",
+                'H',
+                (14, 6, 2),
+                25,
+                7,
+                "hound",
+                "silver",
+            ),
+            (
+                "skeleton_captain",
+                "Szkieletny wódz",
+                'S',
+                (18, 7, 3),
+                30,
+                5,
+                "skeleton",
+                "holy",
+            ),
+        ] {
+            let miniboss = monster(id).unwrap_or_else(|| panic!("missing miniboss `{id}`"));
+            assert_eq!(miniboss.name, name);
+            assert_eq!(miniboss.glyph, glyph);
+            assert_eq!((miniboss.hp, miniboss.attack, miniboss.defense), stats);
+            assert_eq!(
+                (miniboss.xp, miniboss.flee_hp_percent, miniboss.noise_radius),
+                (xp, 0, noise)
+            );
+            assert_eq!(miniboss.color, color);
+            assert!(miniboss.miniboss);
+            assert!(!miniboss.boss);
+            assert_eq!(miniboss.weakness.as_deref(), Some(weakness));
         }
     }
 
@@ -1064,10 +1298,10 @@ mod tests {
     }
 
     #[test]
-    fn item_catalogue_loads_with_the_thirteen_definitions() {
+    fn item_catalogue_loads_with_the_sixteen_definitions() {
         let db = items();
 
-        assert_eq!(db.items.len(), 13);
+        assert_eq!(db.items.len(), 16);
         assert_eq!(db.potion_appearances.len(), 6);
         assert_eq!(db.scroll_appearances.len(), 4);
 
@@ -1080,6 +1314,9 @@ mod tests {
             "amulet_health",
             "ember_charm",
             "bog_ring",
+            "cursed_blade",
+            "ash_armor",
+            "greed_ring",
             "potion_healing",
             "potion_vigor",
             "potion_strength",
@@ -1120,8 +1357,30 @@ mod tests {
         assert_eq!((bog.weight, bog.min_floor), (2, 3));
         assert_eq!(bog.biomes, vec!["crypts".to_owned()]);
 
+        let cursed_blade = item("cursed_blade").expect("cursed blade exists");
+        assert_eq!(cursed_blade.name, "Ostrze zgorzkniałego");
+        assert_eq!(cursed_blade.kind, ItemKind::Weapon);
+        assert_eq!((cursed_blade.attack, cursed_blade.defense), (3, -2));
+        assert_eq!((cursed_blade.weight, cursed_blade.min_floor), (2, 2));
+        assert!(cursed_blade.cursed);
+
+        let ash_armor = item("ash_armor").expect("ash armor exists");
+        assert_eq!(ash_armor.name, "Zbroja popiołu");
+        assert_eq!(ash_armor.kind, ItemKind::Armor);
+        assert_eq!((ash_armor.defense, ash_armor.max_hp), (2, -5));
+        assert_eq!((ash_armor.weight, ash_armor.min_floor), (2, 3));
+        assert!(ash_armor.cursed);
+
+        let greed_ring = item("greed_ring").expect("greed ring exists");
+        assert_eq!(greed_ring.name, "Pierścień chciwości");
+        assert_eq!(greed_ring.kind, ItemKind::Ring);
+        assert_eq!((greed_ring.attack, greed_ring.defense), (2, -1));
+        assert_eq!((greed_ring.weight, greed_ring.min_floor), (1, 4));
+        assert!(greed_ring.cursed);
+
         // Unfiltered items spawn everywhere.
         assert!(sword.biomes.is_empty());
+        assert!(!sword.cursed);
     }
 
     #[test]
@@ -1136,6 +1395,12 @@ mod tests {
             assert!(!biome.name.is_empty());
             assert!(!biome.monsters.is_empty());
             assert!(!biome.vaults.is_empty());
+            assert!(biome.boss.is_some(), "biome `{}` has no boss", biome.id);
+            assert!(
+                !biome.minibosses.is_empty(),
+                "biome `{}` has no minibosses",
+                biome.id
+            );
         }
 
         assert_eq!(biome(BiomeId::Crypts).name, "Zalane Krypty");
@@ -1160,6 +1425,30 @@ mod tests {
                 .iter()
                 .any(|spawn| spawn.id == "golem" && spawn.min_floor == 5)
         );
+
+        assert_eq!(biome(BiomeId::Crypts).boss.as_deref(), Some("crypt_lich"));
+        assert_eq!(biome(BiomeId::Scorched).boss.as_deref(), Some("ash_wyrm"));
+        assert_eq!(biome(BiomeId::Forges).boss.as_deref(), Some("forge_titan"));
+        assert_eq!(
+            biome(BiomeId::Crypts).minibosses,
+            vec!["skeleton_captain".to_owned()]
+        );
+        assert_eq!(
+            biome(BiomeId::Scorched).minibosses,
+            vec!["hound_alpha".to_owned()]
+        );
+        assert_eq!(
+            biome(BiomeId::Forges).minibosses,
+            vec!["hound_alpha".to_owned(), "skeleton_captain".to_owned()]
+        );
+
+        // Bosses and minibosses never appear in a weighted pool.
+        for biome in biomes().biome.iter() {
+            for spawn in &biome.monsters {
+                let template = monster(&spawn.id).expect("pool entry exists");
+                assert!(!template.boss && !template.miniboss);
+            }
+        }
     }
 
     #[test]
@@ -1371,6 +1660,42 @@ mod tests {
             chance: 10,
             turns: 0,
         });
+        validate_monsters(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "uses unknown weakness")]
+    fn monster_validation_rejects_unknown_weaknesses() {
+        let mut db = copy_monsters();
+        db.monsters[0].weakness = Some("sound".to_owned());
+        db.monsters[0].weakness_hint = Some("Dźwięk go płoszy.".to_owned());
+        validate_monsters(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "without a hint")]
+    fn monster_validation_requires_a_weakness_hint() {
+        let mut db = copy_monsters();
+        db.monsters[0].weakness = Some("fire".to_owned());
+        db.monsters[0].weakness_hint = None;
+        validate_monsters(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "hint without a weakness")]
+    fn monster_validation_rejects_hints_without_a_weakness() {
+        let mut db = copy_monsters();
+        db.monsters[0].weakness = None;
+        db.monsters[0].weakness_hint = Some("Ogień.".to_owned());
+        validate_monsters(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot be both a boss and a miniboss")]
+    fn monster_validation_rejects_dual_elite_flags() {
+        let mut db = copy_monsters();
+        db.monsters[0].boss = true;
+        db.monsters[0].miniboss = true;
         validate_monsters(&db);
     }
 
@@ -1639,5 +1964,104 @@ mod tests {
         let mut db = copy_biomes();
         db.biome[0].vaults = vec!["forge_cache".to_owned()];
         validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown boss")]
+    fn biome_validation_rejects_unknown_bosses() {
+        let mut db = copy_biomes();
+        db.biome[0].boss = Some("missing".to_owned());
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not marked as a boss")]
+    fn biome_validation_rejects_a_boss_without_the_flag() {
+        let mut db = copy_biomes();
+        db.biome[0].boss = Some("rat".to_owned());
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "spawn pool must not list boss")]
+    fn biome_validation_rejects_a_boss_in_the_pool() {
+        let mut db = copy_biomes();
+        db.biome[0].monsters.push(BiomeMonster {
+            id: "crypt_lich".to_owned(),
+            weight: 10,
+            min_floor: 1,
+        });
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown miniboss")]
+    fn biome_validation_rejects_unknown_minibosses() {
+        let mut db = copy_biomes();
+        db.biome[1].minibosses = vec!["missing".to_owned()];
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not marked as a miniboss")]
+    fn biome_validation_rejects_a_miniboss_without_the_flag() {
+        let mut db = copy_biomes();
+        db.biome[1].minibosses = vec!["skeleton".to_owned()];
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate miniboss")]
+    fn biome_validation_rejects_duplicate_minibosses() {
+        let mut db = copy_biomes();
+        db.biome[0].minibosses = vec!["skeleton_captain".to_owned(), "skeleton_captain".to_owned()];
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "more than one biome")]
+    fn biome_validation_rejects_shared_bosses() {
+        let mut db = copy_biomes();
+        db.biome[1].boss = db.biome[0].boss.clone();
+        validate_biomes(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "has no negative stat")]
+    fn item_validation_rejects_curses_without_a_penalty() {
+        let mut db = copy_db();
+        let blade = db
+            .items
+            .iter_mut()
+            .find(|item| item.id == "cursed_blade")
+            .expect("cursed blade exists");
+        blade.defense = 0;
+        validate(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "has no positive stat")]
+    fn item_validation_rejects_curses_without_a_bonus() {
+        let mut db = copy_db();
+        let blade = db
+            .items
+            .iter_mut()
+            .find(|item| item.id == "cursed_blade")
+            .expect("cursed blade exists");
+        blade.attack = 0;
+        validate(&db);
+    }
+
+    #[test]
+    #[should_panic(expected = "negative defense")]
+    fn item_validation_rejects_uncursed_penalties() {
+        let mut db = copy_db();
+        let sword = db
+            .items
+            .iter_mut()
+            .find(|item| item.id == "rusty_sword")
+            .expect("sword exists");
+        sword.defense = -1;
+        validate(&db);
     }
 }

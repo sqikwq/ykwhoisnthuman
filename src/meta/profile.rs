@@ -22,7 +22,9 @@ use crate::content;
 use crate::sim::progression::Bonuses;
 
 /// Current profile format version.
-pub const PROFILE_VERSION: u32 = 2;
+pub const PROFILE_VERSION: u32 = 3;
+/// Kills of one species needed before the bestiary reveals its weakness.
+pub const WEAKNESS_KILLS: u32 = 3;
 /// Name of the profile document.
 const PROFILE_FILE: &str = "profile.json";
 /// Temporary file used for the atomic rename.
@@ -39,6 +41,9 @@ pub struct Profile {
     /// Item template ids identified in any past run.
     #[serde(default)]
     pub known_items: BTreeSet<String>,
+    /// Monster kills per species id, feeding the persistent bestiary.
+    #[serde(default)]
+    pub seen_monsters: BTreeMap<String, u32>,
     /// Number of finished runs recorded so far.
     #[serde(default)]
     pub runs: u32,
@@ -152,6 +157,19 @@ impl Profile {
     /// Current level of `id`, or zero when it was never bought.
     pub fn upgrade_level(&self, id: &str) -> u32 {
         self.upgrades.get(id).copied().unwrap_or(0)
+    }
+
+    /// Number of times `id` has been killed across every recorded run.
+    pub fn monster_kills(&self, id: &str) -> u32 {
+        self.seen_monsters.get(id).copied().unwrap_or(0)
+    }
+
+    /// Records one kill of the monster species `id`.
+    ///
+    /// The bestiary reads these counters; the caller persists the profile.
+    pub fn record_kill(&mut self, id: &str) {
+        let kills = self.seen_monsters.entry(id.to_owned()).or_insert(0);
+        *kills = kills.saturating_add(1);
     }
 
     /// Price of the next level of `id`, or `None` when unknown or maxed.
@@ -406,6 +424,7 @@ mod tests {
         profile.total_kills = 20;
         profile.insights = 11;
         profile.upgrades.insert("vitality".to_owned(), 2);
+        profile.seen_monsters.insert("rat".to_owned(), 4);
         profile.last_run = Some(RunRecord::new(4, 5, 120, 9, "status:poison"));
 
         store.save(&profile).expect("save profile");
@@ -510,16 +529,62 @@ mod tests {
     }
 
     #[test]
-    fn future_profile_version_is_rejected() {
-        let dir = TempDir::new("profile-v3");
+    fn version_two_profile_migrates_to_v3_with_an_empty_bestiary() {
+        let dir = TempDir::new("profile-v2-migrate");
         let store = ProfileStore::new(dir.path());
-        fs::write(dir.path().join(PROFILE_FILE), r#"{"version":3}"#).expect("write v3 profile");
+        fs::write(
+            dir.path().join(PROFILE_FILE),
+            r#"{"version":2,"known_items":["potion_healing"],"runs":4,"best_depth":6,"best_kills":3,"total_kills":12,"insights":9,"upgrades":{"vitality":1},"last_run":null}"#,
+        )
+        .expect("write v2 profile");
 
-        let error = store.load().expect_err("v3 must be rejected");
+        let profile = store.load().expect("v2 migrates");
+
+        assert_eq!(profile.version, PROFILE_VERSION);
+        assert_eq!(profile.runs, 4);
+        assert_eq!(profile.upgrade_level("vitality"), 1);
+        assert!(profile.seen_monsters.is_empty());
+
+        // The migrated document round-trips at the new version.
+        store.save(&profile).expect("save migrated profile");
+        let reloaded = store.load().expect("migrated profile loads");
+        assert_eq!(reloaded, profile);
+    }
+
+    #[test]
+    fn record_kill_counts_each_species() {
+        let mut profile = Profile::new();
+
+        assert_eq!(profile.monster_kills("rat"), 0);
+
+        profile.record_kill("rat");
+        profile.record_kill("rat");
+        profile.record_kill("crypt_lich");
+
+        assert_eq!(profile.monster_kills("rat"), 2);
+        assert_eq!(profile.monster_kills("crypt_lich"), 1);
+        assert_eq!(profile.monster_kills("ghoul"), 0);
+        assert_eq!(WEAKNESS_KILLS, 3);
+    }
+
+    #[test]
+    fn future_profile_version_is_rejected() {
+        let dir = TempDir::new("profile-v4");
+        let store = ProfileStore::new(dir.path());
+        fs::write(
+            dir.path().join(PROFILE_FILE),
+            format!(r#"{{"version":{}}}"#, PROFILE_VERSION + 1),
+        )
+        .expect("write future profile");
+
+        let error = store.load().expect_err("future versions must be rejected");
         let text = error.to_string();
 
         assert!(text.contains("version"), "error was {text}");
-        assert!(text.contains('3'), "error was {text}");
+        assert!(
+            text.contains(&(PROFILE_VERSION + 1).to_string()),
+            "error was {text}"
+        );
     }
 
     #[test]

@@ -49,6 +49,12 @@ pub const CULTIST: Color = Color::Rgb(178, 112, 168);
 pub const HOUND: Color = Color::Rgb(214, 122, 74);
 /// Forge golem glyph color.
 pub const GOLEM: Color = Color::Rgb(164, 158, 148);
+/// Crypt lich glyph color.
+pub const LICH: Color = Color::Rgb(150, 196, 138);
+/// Ash wyrm glyph color.
+pub const WYRM: Color = Color::Rgb(226, 96, 72);
+/// Forge titan glyph color.
+pub const TITAN: Color = Color::Rgb(198, 176, 132);
 
 /// Crypt wall palette entry.
 pub const CRYPT_WALL: Color = Color::Rgb(68, 96, 92);
@@ -94,6 +100,9 @@ pub fn monster_color(name: &str) -> Color {
         "cultist" => CULTIST,
         "hound" => HOUND,
         "golem" => GOLEM,
+        "lich" => LICH,
+        "wyrm" => WYRM,
+        "titan" => TITAN,
         _ => FG,
     }
 }
@@ -204,6 +213,9 @@ mod tests {
     fn biome_monster_colors_resolve() {
         assert_eq!(monster_color("hound"), HOUND);
         assert_eq!(monster_color("golem"), GOLEM);
+        assert_eq!(monster_color("lich"), LICH);
+        assert_eq!(monster_color("wyrm"), WYRM);
+        assert_eq!(monster_color("titan"), TITAN);
         assert_eq!(monster_color("missing"), FG);
     }
 }

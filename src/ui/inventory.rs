@@ -91,7 +91,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 fn equipped_line(app: &App, width: usize) -> String {
     let equipment = &app.world.player.equipment;
     let name = |id: Option<&'static str>| match id {
-        Some(id) => app.world.display_name(id),
+        Some(id) => crate::ui::item_label(&app.world, id),
         None => "-".to_owned(),
     };
 
@@ -121,7 +121,7 @@ fn item_line(app: &App, index: usize) -> Line<'static> {
         return Line::styled(text, style);
     };
 
-    let name = app.world.display_name(item.template_id);
+    let name = crate::ui::item_label(&app.world, item.template_id);
     let stats = content_stats(item.template_id);
     let text = if stats.is_empty() {
         format!("{letter}) {name}")
@@ -154,14 +154,15 @@ fn content_stats(template_id: &str) -> String {
 fn stats_text(template: &ItemTemplate) -> String {
     let mut parts = Vec::new();
 
-    if template.attack > 0 {
-        parts.push(format!("+{} atk", template.attack));
+    // Signed values keep cursed trade-offs visible next to their bonus.
+    if template.attack != 0 {
+        parts.push(format!("{:+} atk", template.attack));
     }
-    if template.defense > 0 {
-        parts.push(format!("+{} obr", template.defense));
+    if template.defense != 0 {
+        parts.push(format!("{:+} obr", template.defense));
     }
-    if template.max_hp > 0 {
-        parts.push(format!("+{} HP", template.max_hp));
+    if template.max_hp != 0 {
+        parts.push(format!("{:+} HP", template.max_hp));
     }
 
     if let Some(effect) = template.effect {
@@ -240,6 +241,30 @@ mod tests {
         assert_eq!(content_stats("amulet_health"), "+10 HP");
         assert_eq!(content_stats("potion_healing"), "leczy 15");
         assert_eq!(content_stats("potion_strength"), "siła 10 tur");
+        assert_eq!(content_stats("cursed_blade"), "+3 atk -2 obr");
+        assert_eq!(content_stats("ash_armor"), "+2 obr -5 HP");
+        assert_eq!(content_stats("greed_ring"), "+2 atk -1 obr");
+    }
+
+    #[test]
+    fn cursed_items_are_marked_in_the_overlay() {
+        let mut app = App::new(42, false);
+        app.inventory_open = true;
+        app.world.player.inventory = vec![InvItem {
+            template_id: "cursed_blade",
+        }];
+        app.world.player.equipment.ring = Some("greed_ring");
+
+        let text = draw(120, 40, &app);
+
+        assert!(
+            text.contains("a) Ostrze zgorzkniałego (przeklęty)"),
+            "buffer was: {text:?}"
+        );
+        assert!(
+            text.contains("R:Pierścień chciwości (przeklęty)"),
+            "buffer was: {text:?}"
+        );
     }
 
     #[test]

@@ -32,6 +32,8 @@ pub enum Event {
     MonsterKilled {
         /// Display name of the monster.
         monster: &'static str,
+        /// Stable content id, recorded in the persistent bestiary.
+        id: &'static str,
     },
     /// The player died.
     PlayerDied {
@@ -68,6 +70,8 @@ pub enum Event {
         display_name: String,
         /// Slot the item went into.
         slot: Slot,
+        /// Whether the item carries a curse the UI should mention.
+        cursed: bool,
     },
     /// The player dropped an item.
     ItemDropped {

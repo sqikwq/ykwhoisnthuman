@@ -1007,6 +1007,37 @@ mod tests {
     }
 
     #[test]
+    fn cursed_equipment_survives_the_roundtrip() {
+        let dir = TempDir::new("cursed-equipment");
+        let manager = SaveManager::new(dir.path());
+        let mut world = sample_world();
+        world.player.equipment.weapon = Some("cursed_blade");
+        world.player.equipment.armor = Some("ash_armor");
+        world.player.inventory.push(InvItem {
+            template_id: "greed_ring",
+        });
+
+        manager.save(&world).expect("save");
+        let loaded = manager.load().expect("load").expect("save exists");
+
+        assert_eq!(
+            loaded.player.equipment.get(Slot::Weapon),
+            Some("cursed_blade")
+        );
+        assert_eq!(loaded.player.equipment.get(Slot::Armor), Some("ash_armor"));
+        assert!(
+            loaded
+                .player
+                .inventory
+                .iter()
+                .any(|item| item.template_id == "greed_ring")
+        );
+        // The negative max-HP bonus is applied on load, not rejected.
+        assert_eq!(loaded.player.max_hp_total(), loaded.player.max_hp - 5);
+        assert!(loaded.player.hp <= loaded.player.max_hp_total());
+    }
+
+    #[test]
     fn version_one_save_migrates_with_default_skills_and_statuses() {
         let dir = TempDir::new("migrate-v1");
         let manager = SaveManager::new(dir.path());

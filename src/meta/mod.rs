@@ -6,4 +6,6 @@
 
 pub mod profile;
 
-pub use profile::{BuyError, DeathReport, Profile, ProfileStore, RunRecord, insights_earned};
+pub use profile::{
+    BuyError, DeathReport, Profile, ProfileStore, RunRecord, WEAKNESS_KILLS, insights_earned,
+};

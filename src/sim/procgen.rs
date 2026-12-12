@@ -626,7 +626,7 @@ mod tests {
     #[test]
     fn thousand_seeds_are_connected_and_have_one_stairs() {
         for seed in 0..1000u64 {
-            for floor in 1..=6 {
+            for floor in 1..=9 {
                 let generated = generate(seed, floor);
                 let map = &generated.map;
                 let walkable = collect_walkable(map);

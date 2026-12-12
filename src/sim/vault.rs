@@ -34,6 +34,8 @@ const MARGIN: i32 = 1;
 pub struct VaultPlacement {
     /// Stable id of the chosen vault template.
     pub id: String,
+    /// Every tile covered by the stamped rectangle, walls included.
+    pub tiles: Vec<Point>,
     /// Tiles where the layout's `$` cells landed.
     pub loot: Vec<Point>,
     /// Tiles where the layout's `g` cells landed.
@@ -150,12 +152,14 @@ fn try_stamp(
 
 /// Writes the layout into the map and collects its loot and guard tiles.
 fn stamp(map: &mut Map, template: &VaultTemplate, origin: Point) -> VaultPlacement {
+    let mut tiles = Vec::new();
     let mut loot = Vec::new();
     let mut guards = Vec::new();
 
     for (y, row) in template.layout.iter().enumerate() {
         for (x, tile) in row.chars().enumerate() {
             let point = origin.offset(x as i32, y as i32);
+            tiles.push(point);
 
             match tile {
                 '#' => map.set(point, Tile::Wall),
@@ -174,6 +178,7 @@ fn stamp(map: &mut Map, template: &VaultTemplate, origin: Point) -> VaultPlaceme
 
     VaultPlacement {
         id: template.id.clone(),
+        tiles,
         loot,
         guards,
     }

@@ -95,6 +95,10 @@ pub struct App {
     pub upgrades_open: bool,
     /// Selected upgrade row while the overlay is open.
     pub upgrade_selected: usize,
+    /// Whether the bestiary overlay is open.
+    pub bestiary_open: bool,
+    /// Selected bestiary row while the overlay is open.
+    pub bestiary_selected: usize,
     /// Whether an I/O failure was already reported in this session.
     save_error_logged: bool,
 }
@@ -125,6 +129,8 @@ impl App {
             run_recorded: false,
             upgrades_open: false,
             upgrade_selected: 0,
+            bestiary_open: false,
+            bestiary_selected: 0,
             save_error_logged: false,
         }
     }
@@ -187,6 +193,8 @@ impl App {
             run_recorded: false,
             upgrades_open: false,
             upgrade_selected: 0,
+            bestiary_open: false,
+            bestiary_selected: 0,
             save_error_logged: false,
         };
 
@@ -256,6 +264,20 @@ impl App {
             return;
         }
 
+        // The bestiary overlay also owns the keyboard while it is open. It can
+        // only be opened from the normal gameplay screen.
+        if self.bestiary_open {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('v') => self.bestiary_open = false,
+                KeyCode::Char('q') => self.running = false,
+                KeyCode::F(1) => self.show_debug = !self.show_debug,
+                KeyCode::Char('j') | KeyCode::Down => self.move_bestiary_selection(1),
+                KeyCode::Char('k') | KeyCode::Up => self.move_bestiary_selection(-1),
+                _ => {}
+            }
+            return;
+        }
+
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.running = false,
             KeyCode::Tab => self.tab = self.tab.next(),
@@ -268,6 +290,7 @@ impl App {
                 self.clamp_selection();
             }
             KeyCode::Char('m') => self.open_upgrades(),
+            KeyCode::Char('v') => self.open_bestiary(),
             KeyCode::Char('h') | KeyCode::Left => self.apply(Action::Move { dx: -1, dy: 0 }),
             KeyCode::Char('l') | KeyCode::Right => self.apply(Action::Move { dx: 1, dy: 0 }),
             KeyCode::Char('k') | KeyCode::Up => self.apply(Action::Move { dx: 0, dy: -1 }),
@@ -296,10 +319,17 @@ impl App {
         for event in &events {
             self.log.push_event(event);
 
-            if let SimEvent::ItemIdentified { id, .. } = event
-                && self.profile.known_items.insert((*id).to_owned())
-            {
-                self.persist_profile();
+            match event {
+                SimEvent::ItemIdentified { id, .. } => {
+                    if self.profile.known_items.insert((*id).to_owned()) {
+                        self.persist_profile();
+                    }
+                }
+                SimEvent::MonsterKilled { id, .. } => {
+                    self.profile.record_kill(id);
+                    self.persist_profile();
+                }
+                _ => {}
             }
         }
 
@@ -353,6 +383,40 @@ impl App {
     fn open_upgrades(&mut self) {
         self.upgrades_open = true;
         self.clamp_upgrade_selection();
+    }
+
+    /// Opens the bestiary overlay and keeps its selection inside the catalogue.
+    fn open_bestiary(&mut self) {
+        self.bestiary_open = true;
+        self.clamp_bestiary_selection();
+    }
+
+    /// Moves the bestiary selection, clamping to the catalogue length.
+    fn move_bestiary_selection(&mut self, delta: i32) {
+        let len = content::monsters().monsters.len();
+
+        if len == 0 {
+            self.bestiary_selected = 0;
+            return;
+        }
+
+        let max = len - 1;
+        let current = self.bestiary_selected.min(max);
+        self.bestiary_selected = if delta > 0 {
+            (current + 1).min(max)
+        } else {
+            current.saturating_sub(1)
+        };
+    }
+
+    /// Keeps the bestiary selection inside the current catalogue bounds.
+    fn clamp_bestiary_selection(&mut self) {
+        let len = content::monsters().monsters.len();
+        self.bestiary_selected = if len == 0 {
+            0
+        } else {
+            self.bestiary_selected.min(len - 1)
+        };
     }
 
     /// Moves the upgrade selection, clamping to the catalogue length.
@@ -512,6 +576,8 @@ impl App {
         self.run_recorded = false;
         self.upgrades_open = false;
         self.upgrade_selected = 0;
+        self.bestiary_open = false;
+        self.bestiary_selected = 0;
         self.autosave();
     }
 
@@ -1199,6 +1265,7 @@ mod tests {
         assert!(app.death_report.is_none());
         assert!(!app.run_recorded);
         assert!(!app.upgrades_open);
+        assert!(!app.bestiary_open);
     }
 
     #[test]
@@ -1244,6 +1311,103 @@ mod tests {
 
         app.handle_event(press(KeyCode::Esc));
         assert!(!app.upgrades_open);
+    }
+
+    #[test]
+    fn bestiary_key_opens_and_closes_without_a_turn() {
+        let mut app = App::new(3, false);
+        let turn = app.world.turn;
+
+        app.handle_event(press(KeyCode::Char('v')));
+        assert!(app.bestiary_open);
+
+        app.handle_event(press(KeyCode::Char('j')));
+        app.handle_event(press(KeyCode::Char('k')));
+        assert_eq!(app.world.turn, turn, "the bestiary must not consume turns");
+
+        app.handle_event(press(KeyCode::Char('v')));
+        assert!(!app.bestiary_open);
+
+        app.handle_event(press(KeyCode::Char('v')));
+        app.handle_event(press(KeyCode::Esc));
+        assert!(!app.bestiary_open);
+    }
+
+    #[test]
+    fn bestiary_selection_is_clamped_to_the_catalogue() {
+        let mut app = App::new(3, false);
+        let len = content::monsters().monsters.len();
+
+        app.handle_event(press(KeyCode::Char('v')));
+
+        for _ in 0..(len + 5) {
+            app.handle_event(press(KeyCode::Char('j')));
+        }
+        assert_eq!(app.bestiary_selected, len - 1);
+
+        for _ in 0..(len + 5) {
+            app.handle_event(press(KeyCode::Char('k')));
+        }
+        assert_eq!(app.bestiary_selected, 0);
+    }
+
+    #[test]
+    fn open_bestiary_blocks_movement_and_quits_with_q() {
+        let mut app = App::new(6, false);
+        let turn = app.world.turn;
+        let player = app.world.player.pos;
+
+        app.handle_event(press(KeyCode::Char('v')));
+        app.handle_event(press(KeyCode::Char('l')));
+        app.handle_event(press(KeyCode::Char('.')));
+
+        assert_eq!(app.world.turn, turn);
+        assert_eq!(app.world.player.pos, player);
+        assert!(app.bestiary_open);
+
+        app.handle_event(press(KeyCode::Char('q')));
+        assert!(!app.running);
+    }
+
+    #[test]
+    fn bestiary_does_not_open_over_the_inventory() {
+        let mut app = App::new(3, false);
+
+        app.handle_event(press(KeyCode::Char('i')));
+        app.handle_event(press(KeyCode::Char('v')));
+
+        assert!(app.inventory_open);
+        assert!(!app.bestiary_open);
+    }
+
+    #[test]
+    fn kills_are_recorded_in_the_profile_and_persisted() {
+        let dir = TempDir::new("app-bestiary");
+        let save = SaveManager::new(dir.path());
+        let profile_store = ProfileStore::new(dir.path());
+        let mut app = App::open(4, false, &save, true).expect("open succeeds");
+
+        let player = app.world.player.pos;
+        let target = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .into_iter()
+            .map(|(dx, dy)| player.offset(dx, dy))
+            .find(|point| {
+                app.world.map.is_walkable(*point) && app.world.monster_at(*point).is_none()
+            })
+            .expect("a walkable neighbour exists");
+        let mut rat =
+            crate::sim::entity::Monster::new(content::monster("rat").expect("rat exists"), target);
+        rat.hp = 1;
+        app.world.monsters.push(rat);
+
+        app.apply(Action::Move {
+            dx: target.x - player.x,
+            dy: target.y - player.y,
+        });
+
+        assert_eq!(app.profile.monster_kills("rat"), 1);
+        let stored = profile_store.load().expect("profile loads");
+        assert_eq!(stored.monster_kills("rat"), 1);
     }
 
     #[test]

@@ -74,3 +74,84 @@ xp = 30
 flee_hp_percent = 0
 noise_radius = 2
 color = "golem"
+
+# Bosses. One spawns on every third floor of the biome that names it in
+# `biomes.toml`; they never appear in a weighted spawn pool.
+
+[[monsters]]
+id = "crypt_lich"
+name = "Lisz Krypty"
+glyph = "L"
+hp = 40
+attack = 9
+defense = 3
+xp = 80
+flee_hp_percent = 0
+noise_radius = 6
+color = "lich"
+boss = true
+weakness = "holy"
+weakness_hint = "Święcona stal pali nieumarłych."
+
+[[monsters]]
+id = "ash_wyrm"
+name = "Popielny wąż"
+glyph = "W"
+hp = 46
+attack = 10
+defense = 2
+xp = 90
+flee_hp_percent = 0
+noise_radius = 7
+color = "wyrm"
+boss = true
+weakness = "frost"
+weakness_hint = "Mróz studzi popielne łuski."
+on_hit = { status = "bleed", chance = 35, turns = 2 }
+
+[[monsters]]
+id = "forge_titan"
+name = "Tytan Kuźni"
+glyph = "T"
+hp = 60
+attack = 11
+defense = 5
+xp = 110
+flee_hp_percent = 0
+noise_radius = 2
+color = "titan"
+boss = true
+weakness = "acid"
+weakness_hint = "Kwas przeżera stalową powłokę."
+
+# Minibosses: an optional extra spawn on non-boss floors.
+
+[[monsters]]
+id = "hound_alpha"
+name = "Ogar alfa"
+glyph = "H"
+hp = 14
+attack = 6
+defense = 2
+xp = 25
+flee_hp_percent = 0
+noise_radius = 7
+color = "hound"
+miniboss = true
+weakness = "silver"
+weakness_hint = "Srebro rozrywa skórę bestii."
+
+[[monsters]]
+id = "skeleton_captain"
+name = "Szkieletny wódz"
+glyph = "S"
+hp = 18
+attack = 7
+defense = 3
+xp = 30
+flee_hp_percent = 0
+noise_radius = 5
+color = "skeleton"
+miniboss = true
+weakness = "holy"
+weakness_hint = "Święcona stal kruszy kości."

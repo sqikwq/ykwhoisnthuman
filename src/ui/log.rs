@@ -99,7 +99,7 @@ fn describe(event: &Event) -> (String, Style) {
             format!("{monster} trafia cię za {damage}."),
             Style::new().fg(theme::DELTA_NEG),
         ),
-        Event::MonsterKilled { monster } => {
+        Event::MonsterKilled { monster, .. } => {
             (format!("Pokonujesz {monster}."), Style::new().fg(theme::XP))
         }
         Event::PlayerDied { killer } => (
@@ -147,10 +147,17 @@ fn describe(event: &Event) -> (String, Style) {
                 Style::new().fg(theme::DELTA_POS),
             ),
         },
-        Event::ItemEquipped { display_name, .. } => (
-            format!("Zakładasz {display_name}."),
-            Style::new().fg(theme::DELTA_POS),
-        ),
+        Event::ItemEquipped {
+            display_name,
+            cursed,
+            ..
+        } => {
+            let suffix = if *cursed { " (przeklęty)" } else { "" };
+            (
+                format!("Zakładasz {display_name}{suffix}."),
+                Style::new().fg(theme::DELTA_POS),
+            )
+        }
         Event::ItemDropped { display_name } => (
             format!("Upuszczasz {display_name}."),
             Style::new().fg(theme::MUTED),
@@ -229,7 +236,10 @@ mod tests {
             monster: "Szkielet",
             damage: 4,
         });
-        log.push_event(&Event::MonsterKilled { monster: "Szczur" });
+        log.push_event(&Event::MonsterKilled {
+            monster: "Szczur",
+            id: "rat",
+        });
         log.push_event(&Event::Descended { floor: 3 });
         log.push_event(&Event::PlayerDied { killer: "Ghul" });
         log.push_event(&Event::Blocked);
@@ -333,6 +343,32 @@ mod tests {
                 "Krwawienie zabiera ci 1 HP.",
                 "Siła mija.",
                 "Giniesz od: Otrucie.",
+            ]
+        );
+    }
+
+    #[test]
+    fn equipping_a_cursed_item_mentions_the_curse() {
+        let mut log = Log::new();
+
+        log.push_event(&Event::ItemEquipped {
+            display_name: "Ostrze zgorzkniałego".to_owned(),
+            slot: crate::sim::item::Slot::Weapon,
+            cursed: true,
+        });
+        log.push_event(&Event::ItemEquipped {
+            display_name: "Topór wojenny".to_owned(),
+            slot: crate::sim::item::Slot::Weapon,
+            cursed: false,
+        });
+
+        let texts: Vec<&str> = log.lines().iter().map(|line| line.text.as_str()).collect();
+
+        assert_eq!(
+            texts,
+            vec![
+                "Zakładasz Ostrze zgorzkniałego (przeklęty).",
+                "Zakładasz Topór wojenny.",
             ]
         );
     }

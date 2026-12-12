@@ -51,9 +51,10 @@ HP/MP/XP (blok `Bohater`), ekwipunek, 3 linie logu; HP pochodzi z `world.player`
 `max_hp_total()` (bonusy z amuletu), XP z `Skills::overall_progress()`, a MP jest
 placeholderem `(0,0)` do czasu systemu many. Blok `Ekwipunek` ma maksymalnie 4
 linie: `Atak A  Obrona D`, `B: broń  P: pancerz`, `A: akcesorium  R: pierścień`
-oraz `Zabójstwa: N` tylko gdy panel ma ≥ 4 wiersze wewnątrz. Sloty są
-przycinane po znakach UTF-8 z `…`, więc nic nie wychodzi poza panel
-(przy 100×30 nie ma linii `Zabójstwa`). Po śmierci cały ekran zastępuje
+oraz `Zabójstwa: N` tylko gdy panel ma ≥ 4 wiersze wewnątrz. Przeklęty sprzęt ma
+w HUD prefiks `!` (np. `B: !Ostrze…`), a w overlayu ekwipunku sufiks
+` (przeklęty)`. Sloty są przycinane po znakach UTF-8 z `…`, więc nic nie wychodzi
+poza panel (przy 100×30 nie ma linii `Zabójstwa`). Po śmierci cały ekran zastępuje
 `ui/death_screen.rs`, który pokazuje przyczynę z `GameState::Dead { cause }`,
 piętro, tury, zabójstwa, seed oraz raport meta z `app.death_report` (zdobyte
 insighty, rekordy piętra/zabójstw z „(nowy rekord!)”, numer próby) i listę
@@ -106,21 +107,27 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   `Use(index)`, `Equip(index)`, `Drop(index)`, `Unequip(Slot)`. UI mapuje
   klawisze na akcje, symulacja nigdy nie widzi kodów klawiszy.
 - `Event` (`sim/event.rs`) — dane bez tekstu UI: zdarzenia walki i ruchu
-  (`PlayerHit`, `MonsterHit`, `MonsterKilled`, `PlayerDied`,
+  (`PlayerHit`, `MonsterHit`, `MonsterKilled { monster, id }`, `PlayerDied`,
   `PlayerDiedByStatus`, `Descended`, `Blocked`) oraz przedmiotów (`ItemPicked`,
-  `ItemUsed`, `ItemEquipped`, `ItemDropped`, `ItemUnequipped`,
-  `ItemIdentified { id, real_name }`, `Healed`, `InventoryFull`, `NothingHere`,
-  `NoEffect`), a także postępu (`SkillRaised { skill, level }`,
+  `ItemUsed`, `ItemEquipped { display_name, slot, cursed }`, `ItemDropped`,
+  `ItemUnequipped`, `ItemIdentified { id, real_name }`, `Healed`, `InventoryFull`,
+  `NothingHere`, `NoEffect`), a także postępu (`SkillRaised { skill, level }`,
   `StatusApplied`, `StatusTicked`, `StatusExpired`). Polskie zdania i kolory
-  powstają wyłącznie w `ui/log.rs`, `ui/death_screen.rs` i `ui/sidebar.rs`.
+  powstają wyłącznie w `ui/log.rs`, `ui/bestiary.rs`, `ui/death_screen.rs` i
+  `ui/sidebar.rs`.
 - Identyfikacja: `World::display_name(id)` zwraca prawdziwą nazwę dla
   przedmiotów w `world.identified` i dla całej broni/pancerza, a dla
   niezidentyfikowanych mikstur/zwojów — deterministyczny `disguises` z seeda.
   `identified` jest seedowane z profilu przez `World::new_with`.
 - Potwory (`sim/entity.rs`) mają `&'static MonsterTemplate` z contentu, `hp`,
   `AiState` (`Asleep`/`Patrol`/`Chase`/`Flee`/`Investigate`) i ostatni znany cel.
-  Katalog ma 6 gatunków (`rat`, `skeleton`, `ghoul`, `cultist`, `hound`, `golem`);
-  `hound` nakłada krwawienie, `golem` jest wolnym, pancernym stworzeniem Kuźni.
+  Katalog ma 11 gatunków: 6 zwykłych (`rat`, `skeleton`, `ghoul`, `cultist`,
+  `hound`, `golem`), 3 bossy (`crypt_lich`, `ash_wyrm`, `forge_titan`) i 2
+  minibossy (`hound_alpha`, `skeleton_captain`). `hound` i `ash_wyrm` nakładają
+  krwawienie, `golem` jest wolnym, pancernym stworzeniem Kuźni. Szablony mogą
+  deklarować `weakness` (jedna z `WEAKNESSES`: `fire`/`silver`/`holy`/`frost`/
+  `acid`) wraz z polskim `weakness_hint`; słabości są na razie czysto
+  informacyjne (bestiariusz), walka ich nie konsumuje.
 - Walka (`sim/combat.rs`): `dmg = (attack - defense/2).max(1) + rng.range(-2, 3)`,
   potem `.max(1)`; 10% szansy na kryt podwajający obrażenia. Bump na kafel
   potwora = atak gracza (gracz się nie rusza, tura mija, zawsze trafia). Potwór
@@ -146,6 +153,18 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   losowane wagami z TOML. Na piętrze 1 (Krypty) wypadają wyłącznie `rat` i
   `skeleton` 50/50, bo głębsze wpisy mają `min_floor = 2`; od piętra 2 dochodzą
   `ghoul`/`cultist`, a Zgliszcza i Kuźnie mają własne pule.
+- Bossy i minibossy: na każdym piętrze podzielnym przez 3 spawnuje się **jeden**
+  boss (poza formułą zwykłego spawnu), a na piętrach niebędących bossowymi od
+  piętra 2 jest 15% szansy na miniboss z `biome.minibosses`. Elita ma własny
+  strumień `floor_seed ^ 0xB055_5EED_B055_5EED`, więc nie przesuwa zwykłych
+  potworów ani strażników vaultów. Boss wybierany jest z rosteru bossów (kolejność
+  `BiomeId::ALL`, start od biomu pierwszego piętra bossa i rotacja), bo cykl
+  biomów co 2 piętra nigdy nie trafia Krypt na wielokrotność 3 — bez rotacji
+  `crypt_lich` byłby nieosiągalny; miniboss pochodzi z puli bieżącego biomu.
+  Kafel elity to wyłącznie `Floor`, nie gracz, nie schody, nie loot/itemy,
+  nie kafle vaulta ani inne potwory; dystans Chebysheva ≥ 12 dla bossa (relaks
+  do 8 na mikro-mapach) i ≥ 10 dla minibossa. Bossy mają `flee_hp_percent = 0`.
+  Testy: 1000 seedów × piętra 1–9.
 - Procgen: nieparzyste piętra BSP, parzyste cellular automata. Po generacji
   następuje jednoprzebiegowe łączenie komponentów L-korytarzami oraz walidacja:
   flood fill od gracza, dokładnie jedna `StairsDown`, minimum 25% podłogi,
@@ -167,7 +186,9 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
   i kolejny kandydat (maks. 24). `World::populate_floor` dokłada loot z puli
   itemów (biom + piętro) i strażników z puli potworów biomu; kolejność: procgen
   → vaulty → loot → itemy (bez kafli vaulta) → potwory (bez lootu/strażników/
-  itemów) → strażnicy. Jeden vault na piętro; zapis bez zmian.
+  itemów) → strażnicy → boss/miniboss. `VaultPlacement.tiles` niesie cały
+  prostokąt prefabu, więc elita nie staje na kaflach vaulta. Jeden vault na
+  piętro; zapis bez zmian.
 - FOV: `map::visible_tiles(map, origin, radius) -> Vec<bool>` jest czystą
   funkcją (bez mutacji mapy), używaną zarówno przez `Map::compute_fov`, jak i
   przez percepcję potworów. `compute_fov` jedynie kopiuje wynik do masek
@@ -188,9 +209,9 @@ ekranem śmierci, a jego wysokość wynika z liczby wpisów w `content::upgrades
 src/main.rs        // clap + pętla gry
 src/app.rs         // stan aplikacji, klawisze, autosave, restart, raport śmierci
 src/sim/           // mapa, FOV, walka, AI, itemy, skille, statusy, biomy, procgen, vaulty, rng, progression
-src/ui/            // layout, map_view, sidebar, hud, log, theme, inventory, meta
+src/ui/            // layout, map_view, sidebar, hud, log, theme, inventory, meta, bestiary
 src/content/       // dane w TOML (potwory, itemy, umiejętności/perki, ulepszenia, biomy, vaulty)
-src/meta/          // profile.rs — trwały profil gracza (v2)
+src/meta/          // profile.rs — trwały profil gracza (v3)
 src/save.rs        // zapis/odczyt JSON, migracje
 ```
 
@@ -245,17 +266,21 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
   zostawia `profile.json`. Autosave następuje po akcji zmieniającej turę,
   ekwipunek, equipment lub przedmioty na ziemi; błąd I/O jest logowany raz na
   sesję („Nie udało się zapisać gry.”).
-- `profile.json` (`PROFILE_VERSION = 2`) jest niezależny od próby i trzyma:
-  `known_items`, `runs`, `best_depth`, `best_kills`, `total_kills`, `insights`,
+- `profile.json` (`PROFILE_VERSION = 3`) jest niezależny od próby i trzyma:
+  `known_items`, `seen_monsters` (`BTreeMap<id, zabójstwa>` — bestiariusz),
+  `runs`, `best_depth`, `best_kills`, `total_kills`, `insights`,
   `upgrades` (`BTreeMap<id, poziom>`), `last_run` (`depth`, `kills`, `turns`,
-  `insights_earned`, `seed`, stabilny `cause`) oraz `version`. Migracja v0/v1→v2
-  to domyślne wartości nowych pól + podbicie wersji; wersja przyszła
+  `insights_earned`, `seed`, stabilny `cause`) oraz `version`. Migracja
+  v0/v1/v2→v3 to domyślne wartości nowych pól + podbicie wersji; wersja przyszła
   (`> PROFILE_VERSION`) jest odrzucana błędem. Uszkodzony albo nieczytelny
   dokument trafia do `profile.corrupt-{timestamp}.json` (bez nadpisywania) i
   `load` zwraca `Err`; `App::open` loguje wtedy ostrzeżenie i startuje z
   domyślnym profilem. Identyfikacja (`ItemIdentified { id, .. }`) dopisuje id i
-  zapisuje profil atomowo; `World::new_with(seed, &known_items,
-  profile.bonuses())` przenosi wiedzę i bonusy do nowej próby.
+  zapisuje profil atomowo; `Event::MonsterKilled { id, .. }` woła
+  `Profile::record_kill(id)` i zapisuje profil atomowo (błąd I/O logowany raz),
+  a `World::new_with(seed, &known_items, profile.bonuses())` przenosi wiedzę
+  i bonusy do nowej próby. Próg ujawnienia słabości w bestiariuszu to
+  `WEAKNESS_KILLS = 3`.
 - Insight to waluta meta: `insights_earned = (depth + kills / 2).max(1)`, a koszt
   poziomu `L` (0-based) to `cost * (L + 1)` liczone saturująco (`level_cost`). Drzewko z `content/upgrades.toml`
   (`vitality` → `might`/`warding`) jest walidowane przy starcie (unikalne id,
@@ -279,11 +304,11 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
 ## Konwencje
 
 - Klawisze: `hjkl`/strzałki + `yubn`, `.` czekaj, `g` podnieś, `i` ekwipunek,
-  `m` ulepszenia meta, `>` schody, `Tab` sidebar (następna zakładka),
-  `1`/`2`/`3` bezpośredni wybór zakładki, `F1` debug, `?` — ekran pomocy
-  (planowane w M8), `q`/`Esc` wyjście. Po śmierci działają `r` (nowa próba na
-  `seed + 1`, czysty log, zachowany `--debug`), `m` (overlay ulepszeń) oraz
-  `q`/`Esc`; ruch jest zablokowany.
+  `m` ulepszenia meta, `v` bestiariusz, `>` schody, `Tab` sidebar (następna
+  zakładka), `1`/`2`/`3` bezpośredni wybór zakładki, `F1` debug, `?` — ekran
+  pomocy (planowane w M8), `q`/`Esc` wyjście. Po śmierci działają `r` (nowa
+  próba na `seed + 1`, czysty log, zachowany `--debug`), `m` (overlay ulepszeń)
+  oraz `q`/`Esc`; ruch jest zablokowany.
 - Overlay ulepszeń (`m`): nagłówek pokazuje saldo insightów i notę „działają od
   następnej próby”; lista ma poziom/max, koszt następnego poziomu, opis oraz
   stany `zablokowane: wymaga <nazwa> Lv<n>`, `za mało insightów`, `max`.
@@ -297,6 +322,19 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
   `b`/`p`/`a`/`r` zdejmują broń/pancerz/akcesorium/pierścień (`Action::Unequip`,
   darmowa), `Esc`/`i` zamykają. Przy otwartym overlayu ruch, czekanie i schody
   są zablokowane, a `q` nadal wychodzi z gry.
+- Overlay bestiariusza (`v`): lista wszystkich potworów w kolejności katalogu —
+  nazwa i zabójstwa z profilu, słabość dopiero od `WEAKNESS_KILLS = 3` zabójstw
+  (nazwa PL mapowana w UI + `weakness_hint`), wcześniej `słabość: ? (pokonaj 3×)`,
+  a nieznany gatunek to `??? (nie spotkany)`. `j`/`k` lub strzałki wybierają
+  (lista przewija się, gdy nie mieści się w panelu), `Esc`/`v` zamykają, `q`
+  wychodzi. Otwiera się tylko z normalnego ekranu (nie z overlaya ekwipunku),
+  nie zużywa tury i jest rysowany nad UI. Przy 100×30 mieści cały katalog.
+- Przeklęte przedmioty: `ItemTemplate.cursed` jest dozwolone wyłącznie przy co
+  najmniej jednej ujemnej i jednej dodatniej statystyce (walidacja). Efekty
+  działają przez istniejące `attack_total`/`defense_total`/`max_hp_total`, a HP
+  jest clampowane po zmianie maksimum. Oznaczenie jest czysto UI-owe: `!` w HUD,
+  ` (przeklęty)` w overlayu ekwipunku i w logu przy zakładaniu
+  (`ItemEquipped { cursed }`). Brak mechaniki zdejmowania klątw.
 - Postęp umiejętności (`sim/skills.rs`) i statusy (`sim/status.rs`) są częścią
   stanu symulacji i zapisu; wszelkie teksty (nazwy umiejętności, statusów,
   przyczyn śmierci) powstają w UI z danych, nie w `sim`.

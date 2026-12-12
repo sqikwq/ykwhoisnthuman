@@ -11,8 +11,9 @@ jest deterministyczna (seed + `ChaCha8Rng`), niezależna od UI i testowalna head
 Ukończone są etapy M0–M6: szkielet, layout Preset A, mapa/FOV/kamera, walka/AI,
 przedmioty/ekwipunek z zapisem JSON i trwałym profilem, skille, perki i statusy
 oraz meta-progresja z raportem próby. Trwa etap **M7 — zawartość i balans**:
-wdrożono biomy (1/4) i vaulty z lootem i strażnikami (2/4), kolejne części to
-bossy/minibossy, bestiariusz, klątwy i zegar zagłady. Od tego miejsca zaczynaj pracę.
+wdrożono biomy (1/4), vaulty z lootem i strażnikami (2/4) oraz bossy/minibossy,
+bestiariusz i przeklęte przedmioty (3/4). Pozostaje M7 (4/4): zegar zagłady
+i sweep balansu. Od tego miejsca zaczynaj pracę.
 
 ## 2. Stan na dziś
 
@@ -20,10 +21,10 @@ bossy/minibossy, bestiariusz, klątwy i zegar zagłady. Od tego miejsca zaczynaj
 |---|---|
 | Data | 2026-12-12 |
 | Branch | `laptop` |
-| Ostatni commit | `e7bad5c` |
+| Ostatni commit | `8bd507a` (baza przed M7 3/4) |
 | Etapy ukończone | M0, M1, M2, M3, M4, M5, M6 |
-| Następny etap | M7 — Zawartość i balans (biomy 1/4, vaulty 2/4 gotowe) |
-| Testy | **294 passed**, 0 failed |
+| Następny etap | M7 — Zawartość i balans (biomy 1/4, vaulty 2/4, bossy/bestiariusz/klątwy 3/4 gotowe) |
+| Testy | **335 passed**, 0 failed |
 | CI | zielone: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build`, `cargo test` |
 | Toolchain | Rust **1.88.0** (`rust-toolchain.toml`, komponenty `rustfmt`, `clippy`) |
 
@@ -53,13 +54,13 @@ Katalog zapisu (`SaveManager::default_dir` → `resolve_dir`):
 4. `$HOME/.local/share` → `$HOME/.local/share/ykwhoisnthuman`,
 5. ostateczny fallback: bieżący katalog `.` (bez podkatalogu).
 
-W tym katalogu leżą `save.json` (żywa próba, JSON v2) i `profile.json` (trwały profil v2).
+W tym katalogu leżą `save.json` (żywa próba, JSON v2) i `profile.json` (trwały profil v3).
 Uszkodzony `save.json` trafia do `save.corrupt-{timestamp}.json`, a uszkodzony
 `profile.json` do `profile.corrupt-{timestamp}.json`; w obu przypadkach `load`
 zwraca błąd, a `App` loguje ostrzeżenie i startuje dalej (profil: domyślny).
 Zapisy v1 (bez umiejętności/statusów) migrują przy wczytaniu do v2 z domyślnymi
-wartościami; profil v0/v1 migruje do v2 z domyślnymi rekordami, insightami i
-ulepszeniami, a profil o wersji przyszłej (> 2) jest odrzucany.
+wartościami; profil v0/v1/v2 migruje do v3 z domyślnymi rekordami, insightami,
+bestiariuszem i ulepszeniami, a profil o wersji przyszłej (> 3) jest odrzucany.
 
 ## 5. Sterowanie (stan faktyczny w `src/app.rs`)
 
@@ -72,6 +73,7 @@ ulepszeniami, a profil o wersji przyszłej (> 2) jest odrzucany.
 | `>` | zejście po schodach (tylko na kaflu `StairsDown`) |
 | `i` | otwarcie/zamknięcie overlaya ekwipunku |
 | `m` | otwarcie/zamknięcie overlaya ulepszeń meta |
+| `v` | otwarcie/zamknięcie overlaya bestiariusza |
 | `Tab` | następna zakładka sidebara |
 | `1` / `2` / `3` | bezpośredni wybór zakładki (Skille / Postęp / Statusy) |
 | `F1` | przełącznik overlaya debug |
@@ -87,6 +89,13 @@ Overlay ulepszeń (`m`): `j`/`k` lub strzałki wybierają, `e`/`Enter` kupuje
 zamyka, `q` nadal wychodzi. Pokazuje saldo insightów, poziom/max, koszt oraz
 blokady (`zablokowane: wymaga …`, `za mało insightów`, `max`).
 
+Overlay bestiariusza (`v`): lista wszystkich potworów w kolejności katalogu z
+licznikiem zabójstw z profilu; słabość (nazwa PL + hint) pojawia się od trzeciego
+zabójstwa, wcześniej `słabość: ? (pokonaj 3×)`, a nieznany gatunek to
+`??? (nie spotkany)`. `j`/`k` lub strzałki wybierają i przewijają listę,
+`Esc`/`v` zamyka, `q` wychodzi. Otwiera się tylko z normalnego ekranu (nie z
+overlaya ekwipunku), nie zużywa tury i jest rysowany nad UI.
+
 Po śmierci działają `r` (nowa próba na `seed + 1`, czysty log, zachowany `--debug`), `m` (overlay ulepszeń) oraz `q`/`Esc`. Uwaga: `?` (ekran pomocy) jest **planowany w M8** — obecnie nieobsługiwany.
 
 ## 6. Struktura katalogów
@@ -97,17 +106,17 @@ src/app.rs           // stan aplikacji, mapowanie klawiszy, autosave, restart, r
 src/save.rs          // JSON save/load, DTO, walidacja, migracje, atomowość (ŹRÓDŁO PRAWDY zapisu)
 src/test_util.rs     // TempDir dla testów (tylko #[cfg(test)])
 src/meta/mod.rs      // re-eksport profilu, RunRecord, DeathReport, BuyError
-src/meta/profile.rs  // profile.json v2: known_items, rekordy, insighty, upgrades (ŹRÓDŁO PRAWDY profilu)
+src/meta/profile.rs  // profile.json v3: known_items, seen_monsters, rekordy, insighty, upgrades (ŹRÓDŁO PRAWDY profilu)
 src/content/mod.rs   // ładowanie i walidacja TOML przez include_str! + LazyLock
-src/content/monsters.toml // 6 gatunków: szczur, szkielet, ghul, kultysta, ogar, golem (+ on_hit)
-src/content/items.toml    // 13 itemów + pule wyglądów mikstur/zwojów (+ filtr biomów)
-src/content/biomes.toml   // 3 biomy: palety, pule potworów z wagami, referencje vaultów
+src/content/monsters.toml // 11 gatunków: 6 zwykłych, 3 bossy, 2 minibossy (+ on_hit, słabości)
+src/content/items.toml    // 16 itemów (w tym 3 przeklęte) + pule wyglądów mikstur/zwojów (+ filtr biomów)
+src/content/biomes.toml   // 3 biomy: palety, pule potworów z wagami, boss/minibosses, referencje vaultów
 src/content/vaults.toml   // 3 prefabrykaty (layouty z otworem, lootem i strażnikiem)
 src/content/skills.toml   // 5 umiejętności + po jednym perku
 src/content/upgrades.toml // 3 ulepszenia meta: witalność, potęga, ochrona
 src/sim/mod.rs       // deklaracje modułów
 src/sim/biome.rs     // BiomeId + mapowanie pięter na biomy (cykl 6 pięter)
-src/sim/world.rs     // World, Player, GameState/Cause, World::step/ new_with, spawn, disguise (ŹRÓDŁO PRAWDY mutacji)
+src/sim/world.rs     // World, Player, GameState/Cause, World::step/ new_with, spawn (w tym elity), disguise (ŹRÓDŁO PRAWDY mutacji)
 src/sim/progression.rs // Bonuses (max_hp/attack/defense) z profilu
 src/sim/action.rs    // Action: Move/Wait/Descend/Pickup/Use/Equip/Drop/Unequip
 src/sim/event.rs     // Event: dane bez tekstu UI
@@ -116,7 +125,7 @@ src/sim/status.rs    // StatusKind, Status, nakładanie/tik, bonus Siły
 src/sim/point.rs     // Point (i32), offset, chebyshev
 src/sim/map.rs       // Map 120×60, kafle, FOV shadowcasting (ŹRÓDŁO PRAWDY FOV)
 src/sim/procgen.rs   // BSP (nieparzyste) / CA (parzyste), walidacja, floor_seed
-src/sim/vault.rs     // prefabrykaty: szansa, wybór miejsca, stampowanie, revert
+src/sim/vault.rs     // prefabrykaty: szansa, wybór miejsca, stampowanie, revert, lista kafli
 src/sim/spawn.rs     // deterministyczne itemy na piętrze + loot vaultów (własny strumień RNG)
 src/sim/rng.rs       // GameRng nad ChaCha8Rng, serializowany w save
 src/sim/entity.rs    // Monster + AiState
@@ -131,6 +140,7 @@ src/ui/hud.rs        // HP/MP/XP, ekwipunek, 3 linie logu
 src/ui/log.rs        // jedyne miejsce tłumaczenia Event → polski tekst (ŹRÓDŁO PRAWDY tekstów)
 src/ui/inventory.rs  // overlay ekwipunku
 src/ui/meta.rs       // overlay ulepszeń meta (rysowany nad UI i ekranem śmierci)
+src/ui/bestiary.rs   // overlay bestiariusza: zabójstwa, próg słabości, słabość PL + hint
 src/ui/death_screen.rs // ekran śmierci z raportem meta
 src/ui/theme.rs      // paleta i style
 src/ui/terminal.rs   // panic hook + RAII guard raw mode
@@ -155,7 +165,8 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
   `floor_seed ^ 0x17E3_5EED_17E3_5EED`, loot vaultów
   `floor_seed ^ 0x10A7_5EED_10A7_5EED`, strażnicy vaultów
   `floor_seed ^ 0x6A17_5EED_6A17_5EED`, vaulty
-  `floor_seed ^ 0x7A17_5EED_7A17_5EED`, disguise `seed ^ 0xD15C_0D15_C0DE_5EED`;
+  `floor_seed ^ 0x7A17_5EED_7A17_5EED`, bossy/minibossy
+  `floor_seed ^ 0xB055_5EED_B055_5EED`, disguise `seed ^ 0xD15C_0D15_C0DE_5EED`;
   stan RNG jest w save, więc losowość jest ciągła po wznowieniu.
 - **Procgen:** nieparzyste piętra BSP, parzyste cellular automata; łączenie komponentów
   L-korytarzami i walidacja (flood fill od gracza, jedna `StairsDown`, min. 25% podłogi,
@@ -181,13 +192,17 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - **Content:** `monsters.toml`, `items.toml`, `skills.toml`, `upgrades.toml`,
   `biomes.toml` i `vaults.toml` wkompilowane przez `include_str!`; walidacja
   `LazyLock` panikuje na duplikaty, złe glify, brak/nielegalny efekt, ujemne
-  statystyki, zerową wagę, złe `on_hit` (status spoza `poison`/`bleed`,
-  chance > 100, turns < 1), złe ulepszenia (zerowy bonus, `cost`/`max_level` < 1,
-  nieistniejący prerekwizyt), złe biomy (nieznany `BiomeId`, kolor spoza
-  `BIOME_COLORS`, nieistniejący potwór, waga 0, `min_floor` 0, nieistniejący
-  vault) oraz złe vaulty (duplikaty, puste nazwy, znane biomy, nieprostokątny
-  layout, zły znak, brak/dwa otwory, brak lootu). Katalog: 6 potworów, 13 itemów,
-  5 umiejętności z perkami, 3 ulepszenia meta, 3 biomy, 3 vaulty.
+  statystyki (poza przeklętymi), zerową wagę, złe `on_hit` (status spoza
+  `poison`/`bleed`, chance > 100, turns < 1), złe słabości (spoza `WEAKNESSES`,
+  brak/zbędny hint), potwora jednocześnie `boss` i `miniboss`, złe ulepszenia
+  (zerowy bonus, `cost`/`max_level` < 1, nieistniejący prerekwizyt), złe biomy
+  (nieznany `BiomeId`, kolor spoza `BIOME_COLORS`, nieistniejący potwór, waga 0,
+  `min_floor` 0, nieistniejący vault, boss/miniboss w puli lub z nieistniejącym
+  id/flagą, wspólny boss dwóch biomów) oraz złe vaulty (duplikaty, puste nazwy,
+  znane biomy, nieprostokątny layout, zły znak, brak/dwa otwory, brak lootu).
+  Przeklęty item musi mieć co najmniej jedną ujemną i jedną dodatnią statystykę.
+  Katalog: 11 potworów (6 zwykłych, 3 bossy, 2 minibossy), 16 itemów (3
+  przeklęte), 5 umiejętności z perkami, 3 ulepszenia meta, 3 biomy, 3 vaulty.
 - **Biomy:** `sim/biome.rs::BiomeId` mapuje piętra 1–2 Krypty, 3–4 Zgliszcza,
   5–6 Kuźnie i powtarza cykl; `World::biome()` liczy biom z `floor`, więc zapis
   go nie przechowuje. `content/biomes.toml` trzyma nazwy, palety
@@ -195,6 +210,17 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
   `golem` od 5). `sim/spawn.rs` filtruje itemy po opcjonalnym `biomes`
   (`ember_charm` tylko Kuźnie, `bog_ring` tylko Krypty). Piętro 1 nadal losuje
   wyłącznie szczura i szkielet.
+- **Bossy i minibossy:** `MonsterTemplate` ma `boss`/`miniboss` (wykluczają się),
+  `weakness` + `weakness_hint`; `biomes.toml` deklaruje `boss` i `minibosses`,
+  a walidacja pilnuje, by nie trafili do ważonej puli. Co trzecie piętro dostaje
+  jednego bossa, a od piętra 2 na pozostałych jest 15% szansy na minibossa z puli
+  biomu. Elita ma własny strumień `floor_seed ^ 0xB055_5EED_B055_5EED`, wybiera
+  wyłącznie `Floor` (nie gracz/schody/loot/itemy/kafle vaulta/inne potwory) i
+  zachowuje dystans Chebysheva ≥ 12 (boss, relaks 8 na mikro-mapach) lub ≥ 10
+  (miniboss). Boss pochodzi z rotacji rosteru bossów (`BiomeId::ALL`, start od
+  biomu pierwszego piętra bossa), bo cykl biomów co 2 piętra nigdy nie trafia
+  Krypt na wielokrotność 3 — bez rotacji `crypt_lich` byłby nieosiągalny.
+  `VaultPlacement.tiles` blokuje cały prostokąt vaulta. Bossy nie uciekają.
 - **Umiejętności i statusy:** XP/poziomy w `sim/skills.rs` (kumulatywne, 40/poziom),
   statusy w `sim/status.rs`; `Player::attack_total()` dolicza bonus Siły.
   Perki są informacyjne i wyświetlane w sidebarze po osiągnięciu poziomu.
@@ -203,7 +229,8 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
   (tmp → rename). Zapis tylko żywej próby; śmierć kasuje `save.json`, zostawia
   `profile.json`. Jawna migracja `save::migrate` (`1 => 2`, `2 => {}`, reszta
   `Err`) uzupełnia brakujące umiejętności/statusy i odrzuca v3.
-- **Meta-progresja:** `profile.json` v2 trzyma `runs`, `best_depth`,
+- **Meta-progresja:** `profile.json` v3 trzyma `known_items`, `seen_monsters`
+  (zabójstwa per gatunek — bestiariusz), `runs`, `best_depth`,
   `best_kills`, `total_kills`, `insights`, `upgrades` i `last_run`
   (`depth`/`kills`/`turns`/`insights_earned`/`seed`/stabilny `cause`).
   `insights_earned = (depth + kills/2).max(1)`, koszt poziomu `L` to
@@ -214,7 +241,9 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
   zasila ekran śmierci (razem z odblokowanymi perkami), a `last_run` panel
   „Od ostatniej próby”. `App::open` bierze seed z wczytanego `world.seed`, a
   `restart` liczy od `world.seed + 1`, więc raport pokazuje faktyczny seed próby.
-  Profil odrzuca wersje przyszłe i przenosi uszkodzony dokument do backupu.
+  Profil odrzuca wersje przyszłe (> 3) i przenosi uszkodzony dokument do backupu.
+  `App::apply` po `MonsterKilled { id }` woła `record_kill` i zapisuje profil
+  atomowo; bestiariusz ujawnia słabość od `WEAKNESS_KILLS = 3` zabójstw.
 - **Identyfikacja:** `World::display_name(id)` zwraca prawdziwą nazwę dla `identified`
   i całej broni/pancerza, a dla niezidentyfikowanych mikstur/zwojów deterministyczny
   `disguises`; `World::new_with` przenosi `known_items` (i bonusy) z profilu.
@@ -230,6 +259,9 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - [x] Potwory: 4 gatunki, AI `Asleep`/`Patrol`/`Chase`/`Flee`/`Investigate`, A*, hałas.
 - [x] Biomy M7 (1/4): `BiomeId` z mapowaniem pięter, `biomes.toml` (palety + pule), `hound`/`golem`, itemy `ember_charm`/`bog_ring` z filtrem biomów, paleta kafli i tytuł `Piętro N — Biom`, sweep 1000 seedów × piętra 1–6.
 - [x] Vaulty M7 (2/4): `vaults.toml` z 3 prefabrykatami i walidacją, referencje z biomów, `sim/vault.rs` (szansa 50% od piętra 2, kandydaci tylko na `Floor`, stampowanie z revertem), loot i strażnicy w `World::populate_floor`, sweep 1000 seedów × piętra 1–6.
+- [x] Elity M7 (3/4): `boss`/`miniboss`/`weakness`/`weakness_hint` w `MonsterTemplate`, 3 bossy + 2 minibossy, `biomes.toml` z `boss`/`minibosses`, spawn elit z własnego strumienia (co 3 piętra + 15% od piętra 2), dystans 12/10 z relaksem 8, sweep 1000 seedów × piętra 1–9.
+- [x] Bestiariusz M7 (3/4): profil v3 z `seen_monsters`, `record_kill`/`monster_kills`, `WEAKNESS_KILLS = 3`, `MonsterKilled { id }`, atomowy zapis profilu; overlay `v` z `???`/`?`/pełną słabością i hintem, render 100×30/120×40.
+- [x] Klątwy M7 (3/4): `cursed_blade`/`ash_armor`/`greed_ring` z walidacją `cursed` ⇔ ujemna + dodatnia statystyka, `ItemEquipped { cursed }`, oznaczenia `!`/`(przeklęty)` w HUD, overlayu i logu, roundtrip zapisu.
 - [x] Itemy: 4 sloty, mikstury/zwoje, pickup/use/equip/drop, identyfikacja, itemy na mapie w FOV.
 - [x] Save/profil: atomowy JSON v1, autosave, permadeath, `known_items` przeżywające śmierć.
 - [x] UI: overlay ekwipunku `i` (nawigacja, `e`, `d`), HUD z HP, sprzętem i sumami ataku/obrony.
@@ -258,20 +290,23 @@ i `ui/theme.rs`; profil/insighty/ulepszenia → `meta/profile.rs`; bonusy meta �
 - **`World::new`, `World::new_known` i `App::new` są `#[cfg(test)]`** — produkcyjnie `World::new_with` / `App::open`.
 - **`?` ekran pomocy** — planowany w M8; obecnie nieobsługiwany w `app.rs`.
 - **`content::skill(SkillId)`** — jedyny wyjątek od „content nie zna sim”; `content` importuje czysty `SkillId`. Nie dokładać tam logiki.
-- **Migracje zapisu i profilu** — save v1→v2 oraz profil v0/v1→v2 obsłużone; profil o wersji przyszłej (> 2) jest odrzucany, a uszkodzony dokument przenoszony do `profile.corrupt-*.json` i raportowany. Przyszłe wersje dodawać w `migrate`/`load` z testem.
+- **Migracje zapisu i profilu** — save v1→v2 oraz profil v0/v1/v2→v3 obsłużone; profil o wersji przyszłej (> 3) jest odrzucany, a uszkodzony dokument przenoszony do `profile.corrupt-*.json` i raportowany. Przyszłe wersje dodawać w `migrate`/`load` z testem.
 - **Vaulty są opcjonalne i tylko od piętra 2** — 50% szans na piętro i jeden vault; przy zerwanej spójności stampowanie jest w pełni revertowane, więc piętro może zostać bez vaulta. Zapis nie przechowuje informacji o vaulcie (mapa, itemy i potwory już w save).
+- **Bossy rotują przez roster biomów** — co trzecie piętro ma bossa, ale identyfikacja nie zawsze odpowiada biomowi piętra: cykl biomów co 2 piętra nigdy nie trafia Krypt na wielokrotność 3, więc bez rotacji `crypt_lich` byłby nieosiągalny. Jeśli M7 (4/4) zmieni cykl lub regułę progu, uprościć `pick_boss`.
+- **Słabości są informacyjne** — `weakness`/`weakness_hint` zasilają tylko bestiariusz; walka nie zadaje dodatkowych obrażeń. Podpięcie pod formułę to temat balansu (M7 4/4).
+- **Boss/miniboss nie dają osobnej nagrody** — dzielą standardowe XP z `xp` szablonu (80/90/110 oraz 25/30); dedykowany łup to ewentualny dodatek w balansie.
 
 ## 10. Następny etap M7 — plan wykonania
 
 Cel z `roadmap.md`: zawartość i balans. Punkt startowy:
 
 1. **Biomy** — 3 zestawy kafli/palety/tabel spawnu (Zalane Krypty, Zgliszcza, Kuźnie) wybierane po piętrze. **(1/4 gotowe: 2026-12-11)**
-2. **Bossy i minibossy** — własne szablony, gwarantowany spawn na piętrze progowym, nagroda.
-3. **Bestiariusz** — trwała wiedza o słabościach potworów, czytana z profilu.
-4. **Mutacje/klątwy** — tradeoffy nakładane przy zejściu; wpływ na statystyki i AI.
-5. **Zegar zagłady** — presja czasowa na piętrze.
+2. **Bossy i minibossy** — własne szablony, gwarantowany spawn na piętrze progowym, nagroda. **(3/4 gotowe: 2026-12-12)**
+3. **Bestiariusz** — trwała wiedza o słabościach potworów, czytana z profilu. **(3/4 gotowe: 2026-12-12)**
+4. **Mutacje/klątwy** — tradeoffy nakładane przy zejściu; wpływ na statystyki i AI. **(3/4 gotowe jako przeklęte przedmioty: 2026-12-12)**
+5. **Zegar zagłady** — presja czasowa na piętrze. **(pozostało do M7 4/4)**
 6. **Vaulty** — prefabrykaty mapy + loot, przeniesione z M2. **(2/4 gotowe: 2026-12-12)**
-7. **Balans i sweep** — 1000 seedów: win rate, długość prób, krzywa trudności.
+7. **Balans i sweep** — 1000 seedów: win rate, długość prób, krzywa trudności. **(pozostało do M7 4/4)**
 
 ## 11. Zasady pracy agenta (bramki)
 
@@ -294,8 +329,13 @@ cargo test
 
 | Sprawdzenie | Komenda | Oczekiwany wynik |
 |---|---|---|
-| Wszystkie testy | `cargo test` | **294 passed**, 0 failed |
-| Sweep 1000 seedów (mapy) | `cargo test thousand_seeds_are_connected_and_have_one_stairs` | ok (piętra 1–6) |
+| Wszystkie testy | `cargo test` | **335 passed**, 0 failed |
+| Sweep 1000 seedów (mapy) | `cargo test thousand_seeds_are_connected_and_have_one_stairs` | ok (piętra 1–9) |
+| Sweep 1000 seedów (elity) | `cargo test sim::world::tests::thousand_seeds_spawn_valid_elites_on_nine_floors` | ok (piętra 1–9) |
+| Bossy: co trzecie piętro | `cargo test sim::world::tests::bosses_spawn_on_every_third_floor_with_rotating_identities` | ok (3/6/9, dystans ≥ 12) |
+| Bossy: brak na 1/2 | `cargo test sim::world::tests::floors_one_and_two_never_host_a_boss` | ok |
+| Minibossy: 15% szansy | `cargo test sim::world::tests::some_floors_get_a_miniboss_and_some_do_not` | ok |
+| Elity: kafel i dystans | `cargo test sim::world::tests::elite_tiles` oraz `tiny_maps_relax_the_elite_clearance` | ok |
 | Sweep 1000 seedów (vaulty) | `cargo test sim::vault::tests::thousand_seeds_keep_vaulted_floors_valid` | ok |
 | Vault: determinizm | `cargo test sim::vault::tests::placement_is_deterministic` | ok |
 | Vault: revert przy zerwanej spójności | `cargo test sim::vault::tests::try_stamp_reverts` | ok |
@@ -303,13 +343,24 @@ cargo test
 | Vault: walidacja prefabów | `cargo test content::tests::vault_validation` | ok |
 | Sweep 1000 seedów (potwory) | `cargo test thousand_seeds_spawn_valid_monsters_on_six_floors` | ok |
 | Sweep 1000 seedów (itemy) | `cargo test thousand_seeds_spawn_valid_items_on_six_floors` | ok |
+| Content: elity i słabości | `cargo test content::tests::boss_and_miniboss` oraz `monster_validation_rejects_unknown_weaknesses` | ok |
+| Content: przeklęte itemy | `cargo test content::tests::item_validation_rejects_curses` | ok |
+| Bestiariusz: próg 3 zabójstw | `cargo test ui::bestiary::tests::three_kills_reveal_the_weakness_name_and_hint` | ok |
+| Bestiariusz: `???` i `?` | `cargo test ui::bestiary::tests::unseen_species_stay_hidden` oraz `kills_show_the_creature_and_hide_the_weakness_until_the_threshold` | ok |
+| Bestiariusz: rozmiary | `cargo test ui::bestiary::tests::overlay_fits_both_supported_sizes` | ok |
+| Bestiariusz: klawisze i tury | `cargo test app::tests::bestiary` | ok |
+| Profil v3 i migracja | `cargo test meta::profile::tests::profile_v2` oraz `version_two_profile_migrates_to_v3` | ok |
+| Profil: zabójstwa | `cargo test meta::profile::tests::record_kill` oraz `app::tests::kills_are_recorded_in_the_profile_and_persisted` | ok |
+| Klątwy: statystyki i HP | `cargo test sim::world::tests::cursed_gear_applies_its_tradeoff_and_clamps_hp` | ok |
+| Klątwy: UI | `cargo test ui::inventory::tests::cursed_items` oraz `ui::hud::tests::hud_marks_cursed_gear` oraz `ui::log::tests::equipping_a_cursed_item` | ok |
+| Klątwy: zapis | `cargo test save::tests::cursed_equipment_survives_the_roundtrip` | ok |
 | Biomy: cykl pięter | `cargo test sim::biome::tests` | ok |
 | Biomy: pule potworów/itemów | `cargo test sim::world::tests::biome_pools_follow_the_floor` oraz `sim::spawn::tests::forge_floors` | ok |
 | Biomy: tytuł i paleta mapy | `cargo test ui::map_view::tests::biome` | ok |
 | Roundtrip zapisu v2 | `cargo test save::tests::roundtrip_preserves_the_run_state` | ok |
 | Migracja v1→v2 i odrzucenie v3 | `cargo test save::tests::version_` | ok |
 | Profil v2 i migracja | `cargo test meta::profile::tests::profile_v2` oraz `version_one_profile` | ok |
-| Profil: v0/v2, v3, korupcja | `cargo test meta::profile::tests::` (`missing_version`, `version_two`, `future_profile`, `corrupt_profile`, `unreadable_profile`) | ok |
+| Profil: v0/v2, v4, korupcja | `cargo test meta::profile::tests::` (`missing_version`, `version_two`, `future_profile`, `corrupt_profile`, `unreadable_profile`) | ok |
 | Seed po wznowieniu | `cargo test app::tests::resuming_uses_the_saved_seed` | ok |
 | Ostrzeżenie o profilu | `cargo test app::tests::open_warns_when_the_profile_is_corrupt` | ok |
 | Perki na ekranie śmierci | `cargo test ui::death_screen::tests::death_screen_lists_unlocked_perks` | ok |
@@ -326,4 +377,4 @@ cargo test
 | PTY smoke | ręcznie: `cargo run -- --seed 1 --new --save-dir /tmp/ykw-smoke`, zagraj turę, wyjdź `q` | terminal wraca do normalnego trybu, brak paniki |
 
 Uwaga: `cargo run` jest interaktywne (TUI) — agent nie uruchamia go w testach.
-Liczbę 294 weryfikuje sama komenda `cargo test`.
+Liczbę 335 weryfikuje sama komenda `cargo test`.
